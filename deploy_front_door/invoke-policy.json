@@ -1,0 +1,6 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Action": "bedrock-agentcore:InvokeAgentRuntime", "Resource": "arn:aws:bedrock-agentcore:ap-southeast-2:740255824305:runtime/setuhaul_fde_agent-k2vm3qAVcW*"}
+  ]
+}
