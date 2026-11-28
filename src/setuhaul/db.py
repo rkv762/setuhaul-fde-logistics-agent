@@ -54,6 +54,45 @@ def _ensure_app_tables(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # Driver authentication (PIN, hashed -- never stored or logged in plain
+    # text) and GPS pings are both additive, app-owned state: the supplied
+    # schema has no room for either, same reasoning as the two tables above.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS driver_auth (
+            driver_id TEXT PRIMARY KEY REFERENCES drivers(driver_id),
+            pin_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS gps_pings (
+            ping_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_type TEXT NOT NULL CHECK (entity_type IN ('DRIVER','TRUCK')),
+            entity_id TEXT NOT NULL,
+            lat REAL NOT NULL,
+            lon REAL NOT NULL,
+            recorded_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_gps_pings_entity ON gps_pings(entity_type, entity_id, recorded_at);"
+    )
+    # A facility's coordinates, for the GPS-proximity ("has the driver
+    # actually reached the facility") check -- kept separate from the
+    # supplied `facilities` table rather than altering it.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS facility_locations (
+            facility_id TEXT PRIMARY KEY REFERENCES facilities(facility_id),
+            lat REAL NOT NULL,
+            lon REAL NOT NULL
+        );
+        """
+    )
 
 
 def audit(conn: sqlite3.Connection, ts: str, action: str, detail: str,

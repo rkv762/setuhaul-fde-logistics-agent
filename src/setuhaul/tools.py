@@ -18,6 +18,8 @@ raises when a second writer loses the race.
 
 from __future__ import annotations
 
+import hashlib
+import math
 import sqlite3
 import uuid
 from dataclasses import dataclass, field
@@ -28,6 +30,7 @@ from .db import audit
 
 HOLD_TTL_MINUTES = 15
 PRIORITY_WEIGHT = {"CRITICAL": 4, "HIGH": 3, "NORMAL": 2, "LOW": 1}
+GPS_PROXIMITY_THRESHOLD_KM = 2.0
 
 ACTIVE_SHIPMENT_STATUSES = (
     "PLANNED", "ASSIGNED", "IN_TRANSIT", "AT_GATE", "WAITING", "IN_DOCK",
@@ -507,3 +510,90 @@ def reject_held_appointment(conn: sqlite3.Connection, clock: SimClock, *, appoin
     audit(conn, clock.now_ts(), "COORDINATOR_REJECT", f"appointment={appointment_id} reason={reason}",
           None, row["shipment_id"])
     return {"ok": True}
+
+
+# --------------------------------------------------------------------------
+# Driver authentication: a PIN tied to the driver's existing driver_id, not
+# a password or OTP -- this matches a low-literacy, phone-first driver base
+# (the same reasoning as the Hindi/Hinglish NLU) better than an email/
+# password flow would. Only the SHA-256 hash is ever stored or logged; the
+# PIN itself never touches the database or agent_audit_log.
+# --------------------------------------------------------------------------
+
+def _hash_pin(pin: str) -> str:
+    return hashlib.sha256(pin.encode("utf-8")).hexdigest()
+
+
+def set_driver_pin(conn: sqlite3.Connection, clock: SimClock, *, driver_id: str, pin: str) -> None:
+    conn.execute(
+        "INSERT INTO driver_auth (driver_id, pin_hash, created_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(driver_id) DO UPDATE SET pin_hash = excluded.pin_hash",
+        (driver_id, _hash_pin(pin), clock.now_ts()),
+    )
+
+
+def authenticate_driver(conn: sqlite3.Connection, *, driver_id: str, pin: str) -> bool:
+    row = conn.execute(
+        "SELECT pin_hash FROM driver_auth WHERE driver_id = ?", (driver_id,)
+    ).fetchone()
+    if row is None:
+        return False
+    return row["pin_hash"] == _hash_pin(pin)
+
+
+def get_thread_driver_id(conn: sqlite3.Connection, thread_id: str) -> Optional[str]:
+    row = conn.execute(
+        "SELECT driver_id FROM chat_threads WHERE thread_id = ?", (thread_id,)
+    ).fetchone()
+    return row["driver_id"] if row else None
+
+
+# --------------------------------------------------------------------------
+# GPS: a ping is just a timestamped (lat, lon) reading against one of two
+# independent sources -- the driver's own phone, or the truck's telematics
+# unit -- stored exactly as received, never corrected or guessed. Proximity
+# is plain haversine distance against the facility's known coordinates; no
+# model is involved, same as every other decision in this file.
+# --------------------------------------------------------------------------
+
+def record_gps_ping(conn: sqlite3.Connection, clock: SimClock, *, entity_type: str,
+                     entity_id: str, lat: float, lon: float) -> None:
+    if entity_type not in ("DRIVER", "TRUCK"):
+        raise ValueError(f"entity_type must be 'DRIVER' or 'TRUCK', got {entity_type!r}")
+    conn.execute(
+        "INSERT INTO gps_pings (entity_type, entity_id, lat, lon, recorded_at) VALUES (?, ?, ?, ?, ?)",
+        (entity_type, entity_id, lat, lon, clock.now_ts()),
+    )
+
+
+def get_latest_gps(conn: sqlite3.Connection, *, entity_type: str, entity_id: str) -> Optional[dict]:
+    row = conn.execute(
+        "SELECT lat, lon, recorded_at FROM gps_pings WHERE entity_type = ? AND entity_id = ? "
+        "ORDER BY recorded_at DESC, ping_id DESC LIMIT 1",
+        (entity_type, entity_id),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    earth_radius_km = 6371.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    return 2 * earth_radius_km * math.asin(math.sqrt(a))
+
+
+def get_facility_location(conn: sqlite3.Connection, facility_id: str) -> Optional[dict]:
+    row = conn.execute(
+        "SELECT lat, lon FROM facility_locations WHERE facility_id = ?", (facility_id,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def is_near_facility(conn: sqlite3.Connection, *, facility_id: str, lat: float, lon: float,
+                      threshold_km: float = GPS_PROXIMITY_THRESHOLD_KM) -> bool:
+    loc = get_facility_location(conn, facility_id)
+    if loc is None:
+        return False
+    return _haversine_km(lat, lon, loc["lat"], loc["lon"]) <= threshold_km

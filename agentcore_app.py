@@ -30,6 +30,20 @@ review -- per-session data, see above, so pass the same "session_id"):
                                                           and the audit log
   {"action": "approve_appointment", "appointment_id": "APT-..."}
   {"action": "reject_appointment", "appointment_id": "APT-...", "reason": "..."}
+
+Driver authentication -- a driver_id + PIN (demo PIN for every seeded
+driver: "1234"), not a password or OTP; see src/setuhaul/tools.py for why.
+Required once per session before "message" or "gps_ping" will be accepted
+for that driver's threads:
+  {"action": "login", "driver_id": "DRV006", "pin": "1234"}
+
+GPS: a reading from the driver's phone, or the truck's own telematics unit
+-- two independent sources, see src/setuhaul/tools.py. The first reading
+that lands inside the destination facility's radius is treated exactly
+like the driver typing "I've arrived" (same wording, same policy):
+  {"action": "gps_ping", "thread_id": "THR011", "entity_type": "DRIVER",
+   "lat": 26.9130, "lon": 75.7880}
+  {"action": "get_gps", "entity_type": "TRUCK", "entity_id": "VEH..."}    -- coordinator read, no auth
 """
 
 from __future__ import annotations
@@ -65,7 +79,7 @@ def _get_session(session_id: str, reset: bool) -> dict:
     conn = db_mod.connect(db_path)
     clock = SimClock(DEFAULT_START_TS)
     convo = Conversation(conn, clock)
-    session = {"conn": conn, "clock": clock, "convo": convo}
+    session = {"conn": conn, "clock": clock, "convo": convo, "authenticated_drivers": set()}
     _SESSIONS[session_id] = session
     return session
 
@@ -140,6 +154,39 @@ def invoke(payload: dict, context) -> dict:
         result = tools.reject_held_appointment(conn, clock, appointment_id=appointment_id, reason=reason)
         return {"session_id": session_id, "clock_ts": clock.now_ts(), **result}
 
+    if action == "login":
+        driver_id = payload.get("driver_id")
+        pin = payload.get("pin")
+        if not driver_id or not pin:
+            return {"error": "Provide 'driver_id' and 'pin'.", "session_id": session_id}
+        ok = tools.authenticate_driver(conn, driver_id=driver_id, pin=pin)
+        if ok:
+            session["authenticated_drivers"].add(driver_id)
+        return {"authenticated": ok, "driver_id": driver_id, "session_id": session_id}
+
+    if action == "get_gps":
+        entity_type = payload.get("entity_type")
+        entity_id = payload.get("entity_id")
+        if entity_type not in ("DRIVER", "TRUCK") or not entity_id:
+            return {"error": "Provide 'entity_type' ('DRIVER' or 'TRUCK') and 'entity_id'.",
+                    "session_id": session_id}
+        location = tools.get_latest_gps(conn, entity_type=entity_type, entity_id=entity_id)
+        return {"session_id": session_id, "entity_type": entity_type, "entity_id": entity_id,
+                "location": location}
+
+    if action == "gps_ping":
+        thread_id = payload.get("thread_id")
+        entity_type = payload.get("entity_type")
+        lat, lon = payload.get("lat"), payload.get("lon")
+        if not thread_id or entity_type not in ("DRIVER", "TRUCK") or lat is None or lon is None:
+            return {"error": "Provide 'thread_id', 'entity_type' ('DRIVER' or 'TRUCK'), 'lat' and 'lon'.",
+                    "session_id": session_id}
+        auth_error = _require_driver_auth(conn, session, thread_id)
+        if auth_error:
+            return {**auth_error, "session_id": session_id}
+        reply = convo.handle_gps_ping(thread_id, entity_type=entity_type, lat=float(lat), lon=float(lon))
+        return {"reply": reply, "thread_id": thread_id, "session_id": session_id, "clock_ts": clock.now_ts()}
+
     thread_id = payload.get("thread_id")
     message = payload.get("message")
     if not thread_id or not message:
@@ -149,6 +196,10 @@ def invoke(payload: dict, context) -> dict:
             "clock_ts": clock.now_ts(),
         }
 
+    auth_error = _require_driver_auth(conn, session, thread_id)
+    if auth_error:
+        return {**auth_error, "session_id": session_id}
+
     reply = convo.handle_driver_message(thread_id, message)
     return {
         "reply": reply,
@@ -156,6 +207,19 @@ def invoke(payload: dict, context) -> dict:
         "session_id": session_id,
         "clock_ts": clock.now_ts(),
     }
+
+
+def _require_driver_auth(conn, session: dict, thread_id: str) -> Optional[dict]:
+    """Returns an error dict if this thread's driver hasn't logged in to this
+    session yet, else None. A thread with no driver on record yet (shouldn't
+    happen with the seeded data, but a new thread created some other way)
+    is allowed through rather than locking the driver out of their own
+    first message."""
+    driver_id = tools.get_thread_driver_id(conn, thread_id)
+    if driver_id and driver_id not in session["authenticated_drivers"]:
+        return {"error": f"Driver {driver_id} must log in first: "
+                          '{"action": "login", "driver_id": "...", "pin": "..."}'}
+    return None
 
 
 if __name__ == "__main__":

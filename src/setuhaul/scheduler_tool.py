@@ -205,9 +205,28 @@ def propose_schedule(conn: sqlite3.Connection, clock: SimClock, facility_id: str
             ],
         }
 
+    # Surfaced separately so a caller can show the three cases the brief asks
+    # for explicitly (p.10): an "early" truck (release time still ahead of
+    # the clock), a "late"/already-released truck, and a truck already in
+    # progress (fixed_jobs) -- the fixed job is never in priority_rule or
+    # naive_fcfs's entries at all, since neither schedule may move it; it
+    # only shows up here, and as the dock's unavailability until it finishes.
+    fixed_jobs = [
+        {"shipment_id": j.shipment_id, "dock": j.fixed_dock_code,
+         "occupied_until": SimClock.format(j.fixed_finish_ts)}
+        for j in jobs if j.fixed_dock_code and j.fixed_finish_ts
+    ]
+    movable_status = {
+        j.shipment_id: "early (not yet released)" if j.release_ts > as_of else "late (already released)"
+        for j in jobs if not j.fixed_dock_code
+    }
+
     return {
         "objective": "Minimise waiting time weighted by priority, then minimise missed existing "
                      "appointments, with the fewest possible changes to a schedule already told to a driver.",
+        "as_of": SimClock.format(as_of),
+        "fixed_jobs": fixed_jobs,
+        "movable_status": movable_status,
         "priority_rule": summarize(priority_sched),
         "naive_fcfs": summarize(fcfs_sched),
     }

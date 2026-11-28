@@ -46,6 +46,7 @@ class ThreadState:
     pending_delay_minutes: Optional[int] = None
     last_message_text: Optional[str] = None
     latest_acceptable_hhmm: Optional[str] = None
+    gps_arrival_notified: bool = False
 
 
 class Conversation:
@@ -143,23 +144,51 @@ class Conversation:
         if state.awaiting == "DELAY_MEANING":
             return self._handle_delay_meaning_answer(state, parsed, text)
 
-        if parsed.wants_decline and state.offered_options:
+        # "haan"/"theek hai"/"nahi" are extremely common Hindi filler words
+        # that show up inside ordinary sentences with no connection to an
+        # offered slot ("nahi pahunch paya, 30 min aur lagega", "haan main
+        # pahunch gaya hoon"). If the same message also carries a stronger,
+        # more specific signal, that signal is what the driver actually
+        # meant -- treating the filler word as confirm/decline here would
+        # silently swallow a new delay report or arrival announcement, or
+        # worse, auto-book the default option nobody asked for.
+        has_stronger_signal = (parsed.reports_delay or parsed.is_arrival_announcement
+                                or parsed.is_status_check or parsed.wants_options_only
+                                or parsed.selection_time_hhmm or parsed.reason_code is not None)
+
+        if parsed.wants_decline and state.offered_options and not has_stronger_signal:
             state.offered_options = []
             reply = "Koi baat nahi -- bataiye kitni der ho rahi hai ya kaunsa time chahiye, main phir se dekh leta hoon."
             self._log_message(thread_id, "AGENT", reply)
             return reply
 
-        if parsed.wants_confirmation and state.offered_options:
+        # Naming a specific option -- "pehla wala", "Dock D2" -- is itself
+        # enough to act on, the same as an explicit "book it"/"confirm":
+        # every offered option is listed with its ordinal position AND its
+        # dock code, so a driver referring back to either one is making a
+        # deliberate choice, not something that needs a separate "yes".
+        names_an_option = parsed.selection_ordinal is not None or parsed.selection_dock_code is not None
+        if (parsed.wants_confirmation or names_an_option) and state.offered_options and not has_stronger_signal:
             return self._handle_selection(state, parsed)
 
         if parsed.is_status_check and not parsed.reports_delay:
             return self._handle_status_check(state)
+
+        if parsed.is_arrival_announcement and not parsed.reports_delay:
+            return self._handle_arrival_announcement(state)
 
         if parsed.reports_delay:
             return self._handle_delay_report(state, parsed, text)
 
         if parsed.wants_options_only or parsed.selection_time_hhmm:
             return self._offer_options(state, parsed)
+
+        if parsed.mentions_second_pickup:
+            # No tool here plans multi-stop routing -- this was previously
+            # detected and then silently discarded, falling through to the
+            # generic "didn't understand" message. A coordinator needs to
+            # know about it even though this chat can't act on it itself.
+            return self._handle_second_pickup_mention(state)
 
         # The rule-based parser found no usable signal at all. Before asking
         # the driver to repeat themselves, try the one-call LLM fallback
@@ -169,6 +198,8 @@ class Conversation:
         if enriched is not None:
             if enriched.is_status_check and not enriched.reports_delay:
                 return self._handle_status_check(state)
+            if enriched.is_arrival_announcement and not enriched.reports_delay:
+                return self._handle_arrival_announcement(state)
             if enriched.reports_delay:
                 return self._handle_delay_report(state, enriched, text)
             if enriched.wants_options_only or enriched.selection_time_hhmm:
@@ -179,6 +210,35 @@ class Conversation:
         self._log_message(thread_id, "AGENT", reply)
         return reply
 
+    def handle_gps_ping(self, thread_id: str, *, entity_type: str, lat: float, lon: float) -> Optional[str]:
+        """A location reading from the driver's phone or the truck's own
+        telematics unit (two independent sources, see tools.record_gps_ping)
+        -- always recorded, regardless of whether the thread has a resolved
+        shipment yet. When it does, and this is the first ping that lands
+        inside the destination facility's radius, it is treated exactly
+        like the driver typing "I've arrived": same handler, same wording,
+        same early-arrival policy -- a GPS ping is just another way of
+        saying the same thing, not a separate code path to keep in sync.
+        Returns None when there is nothing the driver needs to be told
+        (ping recorded, not near the facility yet, or already notified)."""
+        state = self._state(thread_id)
+        tools.record_gps_ping(self.conn, self.clock, entity_type=entity_type,
+                               entity_id=self._gps_entity_id(state, entity_type), lat=lat, lon=lon)
+        if state.shipment_id is None or state.gps_arrival_notified:
+            return None
+        snap = tools.get_shipment_snapshot(self.conn, state.shipment_id)
+        facility_id = snap["shipment"]["destination_facility_id"]
+        if tools.is_near_facility(self.conn, facility_id=facility_id, lat=lat, lon=lon):
+            state.gps_arrival_notified = True
+            return self._handle_arrival_announcement(state)
+        return None
+
+    def _gps_entity_id(self, state: ThreadState, entity_type: str) -> str:
+        if entity_type == "TRUCK" and state.shipment_id:
+            snap = tools.get_shipment_snapshot(self.conn, state.shipment_id)
+            return snap["shipment"]["vehicle_id"]
+        return state.driver_id
+
     def _try_llm_fallback(self, parsed: ParsedMessage, text: str) -> Optional[ParsedMessage]:
         data = llm_fallback.try_llm_fallback(text, current_hour=self.clock.now().hour)
         if not data:
@@ -188,7 +248,8 @@ class Conversation:
             if field_name in data and data[field_name] is not None:
                 setattr(merged, field_name, data[field_name])
         if not any([merged.reports_delay, merged.wants_options_only, merged.wants_confirmation,
-                    merged.wants_decline, merged.is_status_check, merged.selection_time_hhmm]):
+                    merged.wants_decline, merged.is_status_check, merged.is_arrival_announcement,
+                    merged.selection_time_hhmm]):
             return None  # the model also found nothing usable -- don't pretend otherwise
         return merged
 
@@ -282,6 +343,52 @@ class Conversation:
         self._log_message(state.thread_id, "AGENT", reply)
         return reply
 
+    def _handle_second_pickup_mention(self, state: ThreadState) -> str:
+        """Nothing in tools.py plans multi-stop routing, so this can only be
+        handed to a human coordinator -- but the driver must still hear back
+        that it was heard, not silently dropped into the generic 'I didn't
+        understand' message."""
+        tools.escalate(
+            self.conn, self.clock, thread_id=state.thread_id, driver_id=state.driver_id,
+            shipment_id=state.shipment_id, trigger="SECOND_PICKUP_MENTIONED",
+            summary="Driver mentioned having another pickup/load; no tool here plans multi-stop routing.",
+            recommended_action="A coordinator should follow up on the driver's additional pickup/load directly.",
+        )
+        reply = ("Note kar liya -- doosre pickup/load ke baare mein maine coordinator ko bata diya hai, "
+                 "woh aapse seedha baat karenge. Is appointment ke baare mein kuch aur puchna hai?")
+        self._log_message(state.thread_id, "AGENT", reply)
+        return reply
+
+    def _handle_arrival_announcement(self, state: ThreadState) -> str:
+        """A plain "I've arrived" with no question and no delay. Per the
+        brief's own seeded case (SHP1003/THR007): arriving early does not,
+        by itself, move a driver up the queue -- so we say that explicitly
+        rather than silently treating early arrival as a request for a
+        different dock. This must not be worded as "you cannot get an
+        earlier slot" though: a driver who explicitly asks for one and picks
+        an open option still gets rebooked via the normal _offer_options /
+        _handle_selection path, which would directly contradict an absolute
+        claim here."""
+        snap = tools.get_shipment_snapshot(self.conn, state.shipment_id)
+        if not snap.get("slot_start_ts"):
+            reply = ("Thik hai, note kar liya. Abhi aapke paas koi confirmed appointment nahi hai -- "
+                     "bataiye, kya main available slots check karu?")
+        else:
+            from datetime import timedelta
+            slot_start = SimClock.parse(snap["slot_start_ts"])
+            if self.clock.now() < slot_start - timedelta(minutes=15):
+                reply = (f"Haan, thoda wait karna hoga -- note kar liya ki aap pahunch gaye hain, "
+                         f"lekin aapka slot dock {snap['planned_dock_code']} par "
+                         f"{snap['slot_start_ts'][11:16]} baje hai, abhi usse pehle hai. "
+                         "Jaldi pahunchne se apne aap dock jaldi nahi milta -- agar koi pehle ka "
+                         "khula slot ho to pooch sakte hain, warna apni booking ke hisaab se bulaya jayega.")
+            else:
+                reply = (f"Thik hai, note kar liya. Aapka dock {snap['planned_dock_code']} hai, "
+                         f"{snap['slot_start_ts'][11:16]} se {snap['slot_end_ts'][11:16]} baje tak. "
+                         "Gate par wait kijiye, bulaya jayega.")
+        self._log_message(state.thread_id, "AGENT", reply)
+        return reply
+
     def _offer_options(self, state: ThreadState, parsed: ParsedMessage) -> str:
         snap = tools.get_shipment_snapshot(self.conn, state.shipment_id)
         after_ts = snap["effective_eta_ts"]
@@ -289,6 +396,8 @@ class Conversation:
             candidate = self._hhmm_to_ts(parsed.selection_time_hhmm)
             if candidate > after_ts:
                 after_ts = candidate
+        if parsed.latest_acceptable_hhmm:
+            state.latest_acceptable_hhmm = parsed.latest_acceptable_hhmm
         return self._offer_options_for_eta(state, after_ts)
 
     def _offer_options_for_eta(self, state: ThreadState, after_ts: str) -> str:
@@ -316,20 +425,53 @@ class Conversation:
             flag = " (manager approval chahiye)" if o.requires_manual_approval else ""
             lines.append(f"{i}) Dock {o.dock_code} ({o.dock_type.title()}) -- "
                           f"{o.slot_start_ts[11:16]} se {o.slot_end_ts[11:16]} tak{flag}")
-        reply = ("Yeh khali hai (abhi book nahi hua -- bataiye kaunsa chahiye, main hold kar dunga):\n"
-                 + "\n".join(lines))
+        reply = ("Haan, available hai (abhi book nahi hua -- agar inme se book karna chahte hain "
+                 "to bataiye kaunsa, main hold kar dunga):\n" + "\n".join(lines))
         self._log_message(state.thread_id, "AGENT", reply)
         return reply
 
     def _handle_selection(self, state: ThreadState, parsed: ParsedMessage) -> str:
         chosen = None
-        if parsed.selection_ordinal and parsed.selection_ordinal <= len(state.offered_options):
+
+        if parsed.selection_dock_code:
+            matches = [o for o in state.offered_options
+                       if o.dock_code.upper() == parsed.selection_dock_code]
+            if len(matches) == 1:
+                chosen = matches[0]
+            else:
+                # Zero matches ("Dock D5" when D5 was never offered) and
+                # more than one (the same dock offered at two different
+                # times) both need the driver to say which one, rather than
+                # silently booking a dock or time they didn't ask for.
+                offered = ", ".join(f"{o.dock_code} ({o.slot_start_ts[11:16]})"
+                                     for o in state.offered_options)
+                if matches:
+                    reply = (f"Dock {parsed.selection_dock_code} do alag time par offer kiya tha -- "
+                             f"bataiye kaunsa time: {offered}.")
+                else:
+                    reply = (f"Dock {parsed.selection_dock_code} abhi offer nahi kiya tha -- "
+                             f"maine yeh bheje the: {offered}.")
+                self._log_message(state.thread_id, "AGENT", reply)
+                return reply
+
+        elif parsed.selection_ordinal and parsed.selection_ordinal > len(state.offered_options):
+            # Named an option that was never offered ("teesra" with only 2
+            # listed) -- this must not silently fall back to booking a
+            # *different* option the driver didn't ask for.
+            reply = (f"Maine sirf {len(state.offered_options)} option bheje the -- "
+                     f"1 se {len(state.offered_options)} tak mein se bataiye kaunsa chahiye.")
+            self._log_message(state.thread_id, "AGENT", reply)
+            return reply
+
+        elif parsed.selection_ordinal and parsed.selection_ordinal <= len(state.offered_options):
             chosen = state.offered_options[parsed.selection_ordinal - 1]
+
         elif state.offered_options:
             # No option named: default to the earliest (first-listed, i.e. our
             # own top recommendation) rather than asking again for a generic
             # "take it" / "that works" confirmation.
             chosen = state.offered_options[0]
+
         if chosen is None:
             reply = "Kaunsa option -- pehla ya doosra?"
             self._log_message(state.thread_id, "AGENT", reply)

@@ -58,6 +58,8 @@ new arrival time or something else (like a repair duration), else false
 - "wants_confirmation": true if the driver is confirming/accepting an offered option
 - "wants_decline": true if the driver is declining/rejecting an offered option
 - "is_status_check": true if the driver is only asking about their current booking's status
+- "is_arrival_announcement": true if the driver is just announcing they have arrived (on time, \
+early, or "at the gate/dock/yard"), with no delay and no question attached
 - "latest_acceptable_hhmm": a stated "I need to leave by HH:MM" constraint, else null
 - "selection_ordinal": 1, 2, or 3 if the driver names "the first/second/third" option, else null
 

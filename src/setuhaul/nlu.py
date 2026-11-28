@@ -80,6 +80,15 @@ _SECOND_PICKUP_WORDS = [
     "another pickup", "second pickup", "i also have",
     "ek aur load", "ek aur pickup", "doosra load", "dusra load", "dusra pickup",
 ]
+_ARRIVAL_ANNOUNCEMENT_WORDS = [
+    "i have arrived", "i've arrived", "arrived on time", "i am here", "i'm here",
+    "at the gate", "at the dock", "at the yard", "reached the dock", "reached on time",
+    "gate par hoon", "dock par hoon", "yard mein hoon",
+]
+# Covers "pahunch"/"pahuch" (nasal often dropped in romanised Hindi) followed
+# by "gaya"/"gya"/"gayi"/"gyi", and the shorter "aa gaya" form -- the trailing
+# "hoon"/"hu"/"hun" doesn't change the meaning, so it's optional.
+_ARRIVAL_ANNOUNCEMENT_RE = re.compile(r"\b(?:pahun?ch|aa)\s+(?:gaya|gya|gayi|gyi)\b")
 _DELAY_SIGNAL_WORDS = ["late", "delay", "der", "der ho", "der ho gayi", "der ho gaya", "vilamb"]
 
 
@@ -98,11 +107,29 @@ class ParsedMessage:
     latest_acceptable_hhmm: Optional[str] = None
     selection_ordinal: Optional[int] = None
     selection_time_hhmm: Optional[str] = None
+    selection_dock_code: Optional[str] = None
     mentions_second_pickup: bool = False
+    is_arrival_announcement: bool = False
 
 
 _AFTER_RE = re.compile(r"\bafter\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IGNORECASE)
 _BY_RE = re.compile(r"\b(?:leave|by)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IGNORECASE)
+# A driver comparing options against a window ("between 8 and 11", "8 se 11
+# baje ke beech") is asking, not declaring a new arrival time -- this must be
+# checked before _classify_baje_matches, which would otherwise read the
+# second number as a bare "X baje" delay report.
+_BETWEEN_RE_EN = re.compile(
+    r"\bbetween\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+(?:and|to)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b",
+    re.IGNORECASE,
+)
+_BETWEEN_RE_HI = re.compile(
+    r"\b(\d{1,2})(?::(\d{2}))?\s*se\s+(\d{1,2})(?::(\d{2}))?\s*baje\s*(?:ke\s*)?beech\b",
+    re.IGNORECASE,
+)
+# A bare "at HH[:MM]" only means something once we already know the message
+# is an options request (_ASK_ONLY_WORDS) -- on its own "at 8" is too weak a
+# signal and would misfire on unrelated text.
+_AT_RE = re.compile(r"\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IGNORECASE)
 _DELAY_MIN_RE = re.compile(r"\b(\d{1,3})\s*(?:minutes|minute|mins|min)\b", re.IGNORECASE)
 _DELAY_HOUR_RE = re.compile(
     r"\b(?:late\s+by\s+|around\s+|about\s+)?(" +
@@ -115,6 +142,11 @@ _ORDINAL_RE = re.compile(r"\bthe\s+(first|second|third)\b", re.IGNORECASE)
 _ORDINALS = {"first": 1, "second": 2, "third": 3}
 _ORDINAL_RE_HI = re.compile(r"\b(pehla|pehli|doosra|dusra|teesra|tisra)\b", re.IGNORECASE)
 _ORDINALS_HI = {"pehla": 1, "pehli": 1, "doosra": 2, "dusra": 2, "teesra": 3, "tisra": 3}
+# A driver naming the dock by its code ("Dock D2", "dock d4") is at least as
+# natural a way to pick an offered option as an ordinal -- every option is
+# listed with its dock code right in the reply. Matched against the
+# currently offered options (by code, not position) in conversation.py.
+_DOCK_CODE_RE = re.compile(r"\bdock\s*([a-z]\s?\d{1,2})\b", re.IGNORECASE)
 
 # "baje" = Hindi for "o'clock". Hindi puts the time before the verb
 # ("11 baje pahunchunga"), so this is matched on its own and then
@@ -123,6 +155,13 @@ _ORDINALS_HI = {"pehla": 1, "pehli": 1, "doosra": 2, "dusra": 2, "teesra": 3, "t
 _BAJE_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*baje\b", re.IGNORECASE)
 _LEAVE_WORDS_HI = ["nikal", "nikalna", "chalna hai", "nikalna hai"]
 _AFTER_WORDS_HI = ["baad", "uske baad", "ke baad"]
+# "11 baje se pahle" ("before 11 o'clock") is an upper-bound availability
+# question, same shape as _AFTER_WORDS_HI but for the other direction --
+# without this, the bare "11 baje" fallback below would misread it as the
+# driver declaring a new 11:00 arrival (a real delay/ETA write), exactly
+# the bug the "between" handling above already fixes for a two-sided range.
+_BEFORE_WORDS_HI = ["pahle", "se pahle", "ke pahle"]
+_BEFORE_RE = re.compile(r"\bbefore\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IGNORECASE)
 
 _PM_CONTEXT_WORDS = ["evening", "tonight", "night", "shaam", "sham", "raat", "dopahar"]
 
@@ -165,6 +204,9 @@ def _classify_baje_matches(low: str, pm: ParsedMessage, pm_context: bool,
         # tak nikalna hai" -- so both sides of the match are checked.
         if any(w in before or w in after for w in _LEAVE_WORDS_HI) and pm.latest_acceptable_hhmm is None:
             pm.latest_acceptable_hhmm = ts
+        elif any(w in after for w in _BEFORE_WORDS_HI) and pm.latest_acceptable_hhmm is None:
+            pm.latest_acceptable_hhmm = ts
+            pm.wants_options_only = True
         elif any(w in after for w in _AFTER_WORDS_HI) and pm.selection_time_hhmm is None:
             pm.selection_time_hhmm = ts
             pm.wants_options_only = True
@@ -197,6 +239,8 @@ def parse_driver_message(text: str, current_hour: Optional[int] = None) -> Parse
         pm.is_status_check = True
     if any(w in low for w in _SECOND_PICKUP_WORDS):
         pm.mentions_second_pickup = True
+    if any(w in low for w in _ARRIVAL_ANNOUNCEMENT_WORDS) or _ARRIVAL_ANNOUNCEMENT_RE.search(low):
+        pm.is_arrival_announcement = True
 
     m = _ORDINAL_RE.search(low)
     if m:
@@ -206,9 +250,32 @@ def parse_driver_message(text: str, current_hour: Optional[int] = None) -> Parse
         if m_hi:
             pm.selection_ordinal = _ORDINALS_HI[m_hi.group(1).lower()]
 
-    # Hindi "X baje" time mentions, classified by nearby context, first --
-    # they are the more specific signal (an exact clock time).
-    _classify_baje_matches(low, pm, pm_context, current_hour)
+    dock_m = _DOCK_CODE_RE.search(low)
+    if dock_m:
+        pm.selection_dock_code = dock_m.group(1).replace(" ", "").upper()
+
+    # A "between X and Y" window is a pure comparison question, never a
+    # delay report -- resolve it before anything else touches "X baje"/"Y
+    # baje" in the same text, and skip the usual delay-classification below
+    # entirely once it's handled.
+    between_m = _BETWEEN_RE_EN.search(low) or _BETWEEN_RE_HI.search(low)
+    handled_between = False
+    if between_m:
+        h1, m1, h2, m2 = between_m.group(1), between_m.group(2), None, None
+        if between_m.re is _BETWEEN_RE_EN:
+            ap1, h2, m2, ap2 = between_m.group(3), between_m.group(4), between_m.group(5), between_m.group(6)
+        else:
+            h2, m2 = between_m.group(3), between_m.group(4)
+            ap1 = ap2 = None
+        pm.selection_time_hhmm = _to_24h(int(h1), int(m1 or 0), ap1, current_hour=current_hour)
+        pm.latest_acceptable_hhmm = _to_24h(int(h2), int(m2 or 0), ap2, current_hour=current_hour)
+        pm.wants_options_only = True
+        handled_between = True
+
+    if not handled_between:
+        # Hindi "X baje" time mentions, classified by nearby context, first --
+        # they are the more specific signal (an exact clock time).
+        _classify_baje_matches(low, pm, pm_context, current_hour)
 
     by_m = _BY_RE.search(low)
     if by_m and pm.latest_acceptable_hhmm is None:
@@ -221,9 +288,21 @@ def parse_driver_message(text: str, current_hour: Optional[int] = None) -> Parse
                                           current_hour=current_hour)
         pm.wants_options_only = True
 
-    delay_min_m = _DELAY_MIN_RE.search(low)
-    delay_hr_m = _DELAY_HOUR_RE.search(low)
-    delay_ghanta_m = _DELAY_GHANTA_RE.search(low)
+    before_m = _BEFORE_RE.search(low)
+    if before_m and pm.latest_acceptable_hhmm is None:
+        pm.latest_acceptable_hhmm = _to_24h(int(before_m.group(1)), int(before_m.group(2) or 0), before_m.group(3),
+                                             current_hour=current_hour)
+        pm.wants_options_only = True
+
+    if not handled_between and pm.wants_options_only and pm.selection_time_hhmm is None:
+        at_m = _AT_RE.search(low)
+        if at_m:
+            pm.selection_time_hhmm = _to_24h(int(at_m.group(1)), int(at_m.group(2) or 0), at_m.group(3),
+                                              current_hour=current_hour)
+
+    delay_min_m = None if handled_between else _DELAY_MIN_RE.search(low)
+    delay_hr_m = None if handled_between else _DELAY_HOUR_RE.search(low)
+    delay_ghanta_m = None if handled_between else _DELAY_GHANTA_RE.search(low)
     if delay_min_m:
         pm.delay_minutes = int(delay_min_m.group(1))
         pm.reports_delay = True
@@ -248,7 +327,14 @@ def parse_driver_message(text: str, current_hour: Optional[int] = None) -> Parse
         pm.delay_minutes = int(round(qty * 60))
         pm.reports_delay = True
 
-    if pm.explicit_time_hhmm is None and pm.selection_time_hhmm is None:
+    # Gated on delay_minutes too: without it, "pahunch paya, 30 min aur
+    # lagega" ("couldn't reach, will take 30 more min") -- a pure duration,
+    # already captured above as delay_minutes=30 -- would also match this
+    # fallback, since "pahunch" appears earlier in the same sentence within
+    # the lookahead window, and misread that same "30" as "arriving at
+    # 30 o'clock" (an invalid, nonsensical explicit time that would then
+    # wrongly take priority over the correctly-parsed duration).
+    if pm.explicit_time_hhmm is None and pm.selection_time_hhmm is None and pm.delay_minutes is None:
         arrival_phrase = re.search(
             r"\b(?:reach(?:ing)?|arriv\w*|eta|pahunch\w*|pahoch\w*)\D{0,12}?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?",
             low,
@@ -260,7 +346,7 @@ def parse_driver_message(text: str, current_hour: Optional[int] = None) -> Parse
             )
             pm.reports_delay = True
 
-    if not pm.reports_delay and any(w in low for w in _DELAY_SIGNAL_WORDS):
+    if not handled_between and not pm.reports_delay and any(w in low for w in _DELAY_SIGNAL_WORDS):
         # A delay is clearly being reported ("der ho gayi" / "running late")
         # but with no number or time attached yet -- the conversation layer
         # will ask for one rather than treating this as an unrecognised message.

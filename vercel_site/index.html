@@ -155,6 +155,29 @@ body{
 .audit-row{font-size:12px; color:var(--muted); padding:5px 0; border-bottom:1px dashed var(--line)}
 .audit-row b{color:var(--ink); font-weight:600}
 .empty-note{font-size:12.5px; color:var(--muted); font-style:italic}
+#driverView{position:relative}
+.login-gate{
+  position:absolute; inset:0; background:rgba(20,16,8,.6);
+  align-items:center; justify-content:center; z-index:5; padding:20px;
+}
+.login-gate:not([hidden]){display:flex}
+.login-card{
+  background:var(--panel); border:1px solid var(--line); border-radius:14px;
+  padding:20px; width:100%; max-width:280px; display:flex; flex-direction:column; gap:10px;
+}
+.login-card h3{margin:0; font-family:var(--font-display); font-size:16px}
+.login-hint{margin:0; font-size:12px; color:var(--muted)}
+.login-card input{
+  border:1px solid var(--line); border-radius:9px; padding:9px 11px; font:inherit;
+  font-size:14px; background:var(--bg); color:var(--ink);
+}
+.login-error{margin:0; font-size:12px; color:var(--warn)}
+.gps-row:not([hidden]){display:flex; gap:6px; flex-wrap:wrap; padding:0 18px 12px}
+.location-row{
+  display:flex; justify-content:space-between; align-items:center; gap:8px;
+  padding:7px 0; border-bottom:1px dashed var(--line); font-size:12.5px;
+}
+.location-row:last-child{border-bottom:none}
 @media (max-width: 760px){
   #app{padding-block:0; gap:0}
   .sidebar{
@@ -210,6 +233,10 @@ body{
           Choose one on the left, then write in Hindi, Hinglish or English &mdash; the agent replies the same way.
         </div>
       </div>
+      <div class="gps-row" id="gpsRow" hidden>
+        <button class="btn" id="gpsFarBtn">&#128205; Simulate: still far away</button>
+        <button class="btn" id="gpsNearBtn">&#128205; Simulate: arrived at facility</button>
+      </div>
       <div class="chips" id="chips" hidden>
         <button class="chip" data-text="1 baje ke baad kaunsa slot mil sakta hai agar main 12:45 tak pahunch jaun?">ask for options</button>
         <button class="chip" data-text="Mujhe ek ghanta ki der ho gayi hai.">report a delay</button>
@@ -220,6 +247,17 @@ body{
         <input id="input" type="text" placeholder="Likhiye... (Hindi, Hinglish ya English)" autocomplete="off" disabled>
         <button class="btn primary" type="submit" id="sendBtn" disabled>Send</button>
       </form>
+
+      <div class="login-gate" id="loginGate" hidden>
+        <div class="login-card">
+          <h3 id="loginTitle">Driver login</h3>
+          <p class="login-hint">Demo PIN for every driver: <b>1234</b></p>
+          <input id="loginDriverId" type="text" placeholder="Driver ID" readonly>
+          <input id="loginPin" type="password" placeholder="PIN" inputmode="numeric" maxlength="8">
+          <button class="btn primary" id="loginBtn">Log in</button>
+          <p class="login-error" id="loginError" hidden></p>
+        </div>
+      </div>
     </div>
 
     <div id="coordinatorView" hidden>
@@ -240,6 +278,10 @@ body{
           <div id="approvalList"><p class="empty-note">Loading&hellip;</p></div>
         </section>
         <section>
+          <h3>Live locations</h3>
+          <div id="locationList"><p class="empty-note">Loading&hellip;</p></div>
+        </section>
+        <section>
           <h3>Audit log</h3>
           <div id="auditList"><p class="empty-note">Loading&hellip;</p></div>
         </section>
@@ -251,7 +293,14 @@ body{
 <script>
 (function(){
   var ENDPOINT = "https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2.on.aws/";
-  var API_KEY = "REPLACE_WITH_YOUR_OWN_API_KEY"; // set as a Lambda env var, never commit the real value
+  var API_KEY = "REPLACE_WITH_YOUR_OWN_API_KEY";
+
+  // Jaipur Distribution Centre (FAC-JAI-01), and a point far enough away
+  // (Delhi) that the GPS-proximity check never treats it as "arrived" --
+  // used only by the two simulate buttons, since this demo has no real
+  // phone/device to read an actual location from.
+  var NEAR_FACILITY_COORDS = { lat: 26.9130, lon: 75.7880 };
+  var FAR_FROM_FACILITY_COORDS = { lat: 28.6139, lon: 77.2090 };
 
   var state = {
     sessionId: null,
@@ -260,6 +309,7 @@ body{
     histories: {},   // thread_id -> [{who, text}]
     clockTs: null,
     busy: false,
+    authenticatedDrivers: {},   // driver_id -> true, client-side mirror of the server's session gate
   };
 
   function loadLocal(){
@@ -269,13 +319,15 @@ body{
         var saved = JSON.parse(raw);
         state.sessionId = saved.sessionId || null;
         state.histories = saved.histories || {};
+        state.authenticatedDrivers = saved.authenticatedDrivers || {};
       }
     }catch(e){}
   }
   function saveLocal(){
     try{
       localStorage.setItem("setuhaul_demo_state", JSON.stringify({
-        sessionId: state.sessionId, histories: state.histories
+        sessionId: state.sessionId, histories: state.histories,
+        authenticatedDrivers: state.authenticatedDrivers
       }));
     }catch(e){}
   }
@@ -359,11 +411,67 @@ body{
     document.getElementById("input").disabled = false;
     document.getElementById("sendBtn").disabled = false;
     document.getElementById("chips").hidden = false;
+    document.getElementById("gpsRow").hidden = false;
     document.getElementById("sidebar").classList.remove("open");
     renderThreadList();
     renderMessages();
+    showLoginGateIfNeeded(t);
     saveLocal();
   }
+
+  function showLoginGateIfNeeded(thread){
+    var gate = document.getElementById("loginGate");
+    if (!thread || state.authenticatedDrivers[thread.driver_id]){
+      gate.hidden = true;
+      return;
+    }
+    document.getElementById("loginDriverId").value = thread.driver_id;
+    document.getElementById("loginPin").value = "";
+    document.getElementById("loginError").hidden = true;
+    gate.hidden = false;
+  }
+
+  document.getElementById("loginBtn").addEventListener("click", async function(){
+    var driverId = document.getElementById("loginDriverId").value;
+    var pin = document.getElementById("loginPin").value;
+    var errBox = document.getElementById("loginError");
+    errBox.hidden = true;
+    if (!pin){ errBox.textContent = "Enter the PIN."; errBox.hidden = false; return; }
+    try{
+      var data = await callApi({ action: "login", driver_id: driverId, pin: pin });
+      if (data.authenticated){
+        state.authenticatedDrivers[driverId] = true;
+        document.getElementById("loginGate").hidden = true;
+        saveLocal();
+      } else {
+        errBox.textContent = "Wrong PIN for " + driverId + ".";
+        errBox.hidden = false;
+      }
+    }catch(e){
+      errBox.textContent = "Login failed: " + e.message;
+      errBox.hidden = false;
+    }
+  });
+
+  async function sendGpsPing(coords){
+    if (!state.activeThread || state.busy) return;
+    state.busy = true;
+    try{
+      var data = await callApi({
+        action: "gps_ping", thread_id: state.activeThread, entity_type: "DRIVER",
+        lat: coords.lat, lon: coords.lon,
+      });
+      appendMessage("system", "Location sent (" + coords.lat.toFixed(3) + ", " + coords.lon.toFixed(3) + ")");
+      if (data.reply) appendMessage("agent", data.reply);
+      renderClock();
+    }catch(e){
+      appendMessage("error", "Location didn't go through: " + e.message);
+    }finally{
+      state.busy = false;
+    }
+  }
+  document.getElementById("gpsFarBtn").addEventListener("click", function(){ sendGpsPing(FAR_FROM_FACILITY_COORDS); });
+  document.getElementById("gpsNearBtn").addEventListener("click", function(){ sendGpsPing(NEAR_FACILITY_COORDS); });
 
   function appendMessage(who, text){
     if (!state.histories[state.activeThread]) state.histories[state.activeThread] = [];
@@ -401,6 +509,15 @@ body{
       renderClock();
     }catch(e){
       typing.remove();
+      // The server re-checks login on every call (the client-side gate is
+      // only a convenience mirror) -- if its own session ever forgot this
+      // driver (e.g. a cold start), re-show the login gate instead of just
+      // leaving a dead-end error bubble.
+      if (/must log in first/i.test(e.message)){
+        var t = state.threads.find(function(x){ return x.thread_id === state.activeThread; });
+        delete state.authenticatedDrivers[t ? t.driver_id : ""];
+        showLoginGateIfNeeded(t);
+      }
       appendMessage("error", "Message didn't go through: " + e.message);
     }finally{
       state.busy = false;
@@ -552,27 +669,62 @@ body{
     }
   }
 
+  function locationRow(driverId, location){
+    var row = el("div", "location-row");
+    row.appendChild(el("span", null, driverId));
+    row.appendChild(el("span", "pill",
+      location ? (location.lat.toFixed(3) + ", " + location.lon.toFixed(3) + " @ " + location.recorded_at.slice(11,16))
+                : "no location yet"));
+    return row;
+  }
+
+  async function loadLiveLocations(){
+    var box = document.getElementById("locationList");
+    var driverIds = Array.from(new Set(state.threads.map(function(t){ return t.driver_id; })));
+    if (!driverIds.length){
+      box.innerHTML = "";
+      box.appendChild(el("p", "empty-note", "No drivers to show."));
+      return;
+    }
+    try{
+      var rows = await Promise.all(driverIds.map(function(id){
+        return callApi({ action: "get_gps", entity_type: "DRIVER", entity_id: id })
+          .then(function(d){ return { id: id, location: d.location }; });
+      }));
+      box.innerHTML = "";
+      rows.forEach(function(r){ box.appendChild(locationRow(r.id, r.location)); });
+    }catch(e){
+      box.innerHTML = "";
+      box.appendChild(el("div", "msg error", "Couldn't load locations: " + e.message));
+    }
+  }
+
   function switchView(view){
     document.getElementById("driverView").hidden = view !== "driver";
     document.getElementById("coordinatorView").hidden = view !== "coordinator";
     document.getElementById("tabDriver").classList.toggle("active", view === "driver");
     document.getElementById("tabCoord").classList.toggle("active", view === "coordinator");
-    if (view === "coordinator") loadCoordinatorQueue();
+    if (view === "coordinator"){ loadCoordinatorQueue(); loadLiveLocations(); }
   }
   document.getElementById("tabDriver").addEventListener("click", function(){ switchView("driver"); });
   document.getElementById("tabCoord").addEventListener("click", function(){ switchView("coordinator"); });
-  document.getElementById("refreshCoordBtn").addEventListener("click", loadCoordinatorQueue);
+  document.getElementById("refreshCoordBtn").addEventListener("click", function(){
+    loadCoordinatorQueue(); loadLiveLocations();
+  });
 
   document.getElementById("resetBtn").addEventListener("click", async function(){
     state.sessionId = null;
     state.histories = {};
     state.activeThread = null;
     state.clockTs = null;
+    state.authenticatedDrivers = {};
     saveLocal();
     document.getElementById("chatTitle").innerHTML = "<b>Select a thread</b><span>&nbsp;</span>";
     document.getElementById("input").disabled = true;
     document.getElementById("sendBtn").disabled = true;
     document.getElementById("chips").hidden = true;
+    document.getElementById("gpsRow").hidden = true;
+    document.getElementById("loginGate").hidden = true;
     document.getElementById("messages").innerHTML =
       '<div class="empty-state"><b>Pick a driver thread</b>Choose one on the left, then write in Hindi, Hinglish or English.</div>';
     switchView("driver");

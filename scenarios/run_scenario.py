@@ -153,6 +153,15 @@ def main() -> None:
     tx.heading("Optional extension -- facility-level scheduling tool (FAC-JAI-01)")
     result = scheduler_tool.propose_schedule(conn, clock, "FAC-JAI-01")
     tx.note(f"Objective: {result['objective']}")
+    tx.note(f"As of {result['as_of'][11:16]}: an early truck, a late truck and a truck already "
+            f"in progress all share this one facility.")
+    for f in result["fixed_jobs"]:
+        tx.note(f"  truck IN PROGRESS (fixed, cannot be moved): {f['shipment_id']} -> dock {f['dock']}, "
+                f"occupying it until {f['occupied_until'][11:16]}")
+    early = [sid for sid, status in result["movable_status"].items() if status.startswith("early")]
+    late = [sid for sid, status in result["movable_status"].items() if status.startswith("late")]
+    tx.note(f"  early trucks (not yet released): {', '.join(early) if early else 'none'}")
+    tx.note(f"  late trucks (already released, ready now): {', '.join(late) if late else 'none'}")
     tx.note(f"Priority-weighted rule -- avg wait {result['priority_rule']['avg_wait_min']} min, "
             f"missed own appointment: {result['priority_rule']['missed_appointments']}")
     for e in result["priority_rule"]["entries"]:

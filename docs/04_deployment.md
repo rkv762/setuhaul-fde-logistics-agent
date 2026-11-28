@@ -14,13 +14,25 @@ curl -X POST "https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2
 ```
 
 That lists every demo conversation thread (thread_id, driver, shipment,
-status). Pick one and send a message:
+status). Every thread's driver must log in once per session before
+sending a message (see "Driver authentication" below) -- for THR011, that's
+driver DRV001:
+
+```Shell
+curl -X POST "https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2.on.aws/" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: 9VXnsgoNq4L0ZV6rB0Lb9DXWzlyk_8Nt" \
+  -d '{"action": "login", "driver_id": "DRV001", "pin": "1234"}'
+```
+
+Carry the `session_id` from that response forward on every later call (see
+below) so it lands on the same logged-in session. Then send a message:
 
 ```Python
 curl -X POST "https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2.on.aws/" \
   -H "Content-Type: application/json" \
   -H "X-Api-Key: 9VXnsgoNq4L0ZV6rB0Lb9DXWzlyk_8Nt" \
-  -d '{"thread_id": "THR011", "message": "1 baje ke baad kaunsa slot mil sakta hai agar main 12:45 tak pahunch jaun?"}'
+  -d '{"thread_id": "THR011", "message": "1 baje ke baad kaunsa slot mil sakta hai agar main 12:45 tak pahunch jaun?", "session_id": "<the session_id from the login response>"}'
 ```
 
 The response includes a `"session_id"`. Pass that same value back on your
@@ -41,6 +53,56 @@ Other fields you can pass:
 - `"clock_ts": "2026-08-04T11:00:00+05:30"` -- jump the simulated clock (the
   whole dataset is anchored to 4 Aug 2026, see `src/setuhaul/clock.py`).
 - `"advance_minutes": 5` -- move the simulated clock forward instead.
+
+## Driver authentication
+
+A driver_id + PIN, not a password or OTP (see `src/setuhaul/tools.py` for
+why -- the same low-literacy, phone-first reasoning behind the Hindi/
+Hinglish NLU). The demo PIN for every one of the 15 seeded drivers is
+`1234`; only the SHA-256 hash is ever stored.
+
+```Shell
+curl -X POST "https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2.on.aws/" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: 9VXnsgoNq4L0ZV6rB0Lb9DXWzlyk_8Nt" \
+  -d '{"action": "login", "driver_id": "DRV001", "pin": "1234"}'
+```
+
+Required once per session before `message` or `gps_ping` is accepted for
+that driver's threads; a missing login returns a plain error telling you
+to log in, not a raw permission exception.
+
+## GPS
+
+A reading from the driver's phone, or the truck's own telematics unit --
+two independent sources (see `tools.record_gps_ping`). The first reading
+that lands inside the destination facility's radius (2 km, haversine
+distance -- plain math, no model) is treated exactly like the driver
+typing "I've arrived": same handler, same wording, same early-arrival
+policy, in `conversation.py`'s `handle_gps_ping`.
+
+```Shell
+curl -X POST "https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2.on.aws/" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: 9VXnsgoNq4L0ZV6rB0Lb9DXWzlyk_8Nt" \
+  -d '{"action": "gps_ping", "thread_id": "THR011", "entity_type": "DRIVER", "lat": 26.9130, "lon": 75.7880, "session_id": "<logged-in session_id>"}'
+```
+
+`entity_type` is `"DRIVER"` or `"TRUCK"` -- the truck ping is recorded
+against the shipment's `vehicle_id`, independently of the driver's own
+phone ping. A coordinator reads the latest position of either without
+logging in:
+
+```Shell
+curl -X POST "https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2.on.aws/" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: 9VXnsgoNq4L0ZV6rB0Lb9DXWzlyk_8Nt" \
+  -d '{"action": "get_gps", "entity_type": "DRIVER", "entity_id": "DRV001"}'
+```
+
+The Vercel chat UI exposes this as two "Simulate" buttons (no real device
+to read a location from in this demo) and a "Live locations" panel on the
+Coordinator tab.
 
 ## Architecture
 

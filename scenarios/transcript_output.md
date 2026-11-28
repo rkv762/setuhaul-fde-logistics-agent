@@ -4,7 +4,7 @@
 
 **Driver (DRV001):** 1 baje ke baad kaunsa slot mil sakta hai agar main 12:45 tak pahunch jaun?
 
-**Agent:** Yeh khali hai (abhi book nahi hua -- bataiye kaunsa chahiye, main hold kar dunga):
+**Agent:** Haan, available hai (abhi book nahi hua -- agar inme se book karna chahte hain to bataiye kaunsa, main hold kar dunga):
 1) Dock D1 (Standard) -- 13:00 se 14:00 tak
 2) Dock D2 (Standard) -- 13:00 se 14:00 tak
 3) Dock D3 (Standard) -- 13:00 se 14:00 tak
@@ -22,7 +22,7 @@
 
 **Driver (DRV013):** Mera naya pahunchne ka time 11 baje hai.
 
-**Agent:** Yeh khali hai (abhi book nahi hua -- bataiye kaunsa chahiye, main hold kar dunga):
+**Agent:** Haan, available hai (abhi book nahi hua -- agar inme se book karna chahte hain to bataiye kaunsa, main hold kar dunga):
 1) Dock D2 (Standard) -- 12:00 se 13:00 tak
 2) Dock D4 (Standard) -- 12:00 se 13:00 tak
 3) Dock D1 (Standard) -- 13:00 se 14:00 tak
@@ -32,7 +32,7 @@
 
 **Driver (DRV015):** Shaam ko traffic mein phas gaya. 6:30 baje tak pahunch jaunga. Kya reefer aaj raat unload ho sakta hai?
 
-**Agent:** Koi slot nahi mil raha -- 18:30 baje ke baad har compatible dock ya toh book hai, band hai, ya working hours ke bahar hai. Maine yeh operations ko bata diya hai (case EXC-0798ABBA5D); woh aapse seedha baat karenge.
+**Agent:** Koi slot nahi mil raha -- 18:30 baje ke baad har compatible dock ya toh book hai, band hai, ya working hours ke bahar hai. Maine yeh operations ko bata diya hai (case EXC-57C420C32C); woh aapse seedha baat karenge.
 
 > Only dock D5 is REEFER-compatible, and D5 is under planned maintenance 18:00-22:00. No feasible slot exists, so the agent escalates instead of inventing one (decision #10).
 
@@ -41,14 +41,14 @@
 
 **Driver A (DRV006, SHP1006):** Shahpura ke baad traffic mein phas gaya. 11:20 baje tak pahunch jaunga. Uske baad koi slot hai kya?
 
-**Agent -> A:** Yeh khali hai (abhi book nahi hua -- bataiye kaunsa chahiye, main hold kar dunga):
+**Agent -> A:** Haan, available hai (abhi book nahi hua -- agar inme se book karna chahte hain to bataiye kaunsa, main hold kar dunga):
 1) Dock D2 (Standard) -- 12:00 se 13:00 tak
 2) Dock D4 (Standard) -- 12:00 se 13:00 tak
 3) Dock D1 (Standard) -- 13:00 se 14:00 tak
 
 **Driver B (DRV012, SHP1012):** Tyre thik ho gaya. Main 11:10 baje tak pahunch jaunga. Mujhe warehouse se 1:30 baje tak nikalna hai.
 
-**Agent -> B:** Yeh khali hai (abhi book nahi hua -- bataiye kaunsa chahiye, main hold kar dunga):
+**Agent -> B:** Haan, available hai (abhi book nahi hua -- agar inme se book karna chahte hain to bataiye kaunsa, main hold kar dunga):
 1) Dock D2 (Standard) -- 12:00 se 13:00 tak
 2) Dock D4 (Standard) -- 12:00 se 13:00 tak
 3) Dock D1 (Standard) -- 13:00 se 14:00 tak
@@ -57,11 +57,11 @@
 
 **Driver A (DRV006):** Thik hai, le lo.
 
-**Agent -> A:** Book ho gaya. Dock D2, 12:00 se 13:00 tak. Appointment reference APT-0126FCDA82.
+**Agent -> A:** Book ho gaya. Dock D2, 12:00 se 13:00 tak. Appointment reference APT-9EDFC9E1ED.
 
 **Driver B (DRV012):** Thik hai, le lo.
 
-**Agent -> B:** Woh slot abhi doosre truck ne le liya. Yeh khali hai (abhi book nahi hua -- bataiye kaunsa chahiye, main hold kar dunga):
+**Agent -> B:** Woh slot abhi doosre truck ne le liya. Haan, available hai (abhi book nahi hua -- agar inme se book karna chahte hain to bataiye kaunsa, main hold kar dunga):
 1) Dock D4 (Standard) -- 12:00 se 13:00 tak
 2) Dock D1 (Standard) -- 13:00 se 14:00 tak
 3) Dock D2 (Standard) -- 13:00 se 14:00 tak
@@ -73,7 +73,7 @@
 
 **Driver A (DRV006):** Shahpura ke baad traffic mein phas gaya. 11:20 baje tak pahunch jaunga. Uske baad koi slot hai kya?  [resend -- messaging retry]
 
-**Agent -> A:** Yeh khali hai (abhi book nahi hua -- bataiye kaunsa chahiye, main hold kar dunga):
+**Agent -> A:** Haan, available hai (abhi book nahi hua -- agar inme se book karna chahte hain to bataiye kaunsa, main hold kar dunga):
 1) Dock D4 (Standard) -- 12:00 se 13:00 tak
 2) Dock D1 (Standard) -- 13:00 se 14:00 tak
 3) Dock D2 (Standard) -- 13:00 se 14:00 tak
@@ -97,6 +97,14 @@
 ## Optional extension -- facility-level scheduling tool (FAC-JAI-01)
 
 > Objective: Minimise waiting time weighted by priority, then minimise missed existing appointments, with the fewest possible changes to a schedule already told to a driver.
+
+> As of 09:11: an early truck, a late truck and a truck already in progress all share this one facility.
+
+>   truck IN PROGRESS (fixed, cannot be moved): SHP1002 -> dock D2, occupying it until 09:18
+
+>   early trucks (not yet released): SHP1018, SHP1020, SHP1006, SHP1007, SHP1009, SHP1010, SHP1011, SHP1012, SHP1013, SHP1014, SHP1015, SHP1016, SHP1017, SHP1004
+
+>   late trucks (already released, ready now): SHP1003, SHP1005
 
 > Priority-weighted rule -- avg wait 50.9 min, missed own appointment: 9
 
