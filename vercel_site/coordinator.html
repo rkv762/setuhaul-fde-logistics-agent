@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SetuHaul Coordinator Console</title>
+<meta name="description" content="What a SetuHaul warehouse coordinator sees -- open escalations, holds waiting on manual approval, live driver/truck GPS, and the agent's full audit log.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="shared.css">
+<style>
+#app{max-width:860px; margin:0 auto; padding-block:16px; display:flex; flex-direction:column; gap:16px; min-height:100%}
+.top{
+  background:var(--panel); border:1px solid var(--line); border-radius:14px;
+  padding:14px 18px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+}
+.top h1{font-family:var(--font-display); font-size:18px; margin:0 0 2px}
+.top p{margin:0; font-size:12px; color:var(--muted)}
+.top a{font-size:12px; color:var(--accent)}
+.panel{
+  background:var(--panel); border:1px solid var(--line); border-radius:14px;
+  padding:16px 18px; display:flex; flex-direction:column; gap:20px;
+}
+.panel h3{
+  font-family:var(--font-display); font-size:13px; text-transform:uppercase; letter-spacing:.04em;
+  color:var(--muted); margin:0 0 8px;
+}
+.reject-row:not([hidden]){display:flex; gap:6px; margin-top:4px}
+.reject-row input{
+  flex:1; border:1px solid var(--line); border-radius:8px; padding:6px 9px; font:inherit;
+  font-size:12.5px; background:var(--panel); color:var(--ink);
+}
+.audit-row{font-size:12px; color:var(--muted); padding:5px 0; border-bottom:1px dashed var(--line)}
+.audit-row b{color:var(--ink); font-weight:600}
+.location-row{
+  display:flex; justify-content:space-between; align-items:center; gap:8px;
+  padding:7px 0; border-bottom:1px dashed var(--line); font-size:12.5px;
+}
+.location-row:last-child{border-bottom:none}
+</style>
+</head>
+<body>
+
+<div id="app">
+  <div class="top">
+    <div>
+      <h1>SetuHaul &mdash; Coordinator console</h1>
+      <p>What a warehouse coordinator reviews &mdash; the same live session as the driver console.</p>
+    </div>
+    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+      <div class="clock-box"><span id="clockReadoutCoord">clock &mdash;</span></div>
+      <button class="btn" id="refreshCoordBtn">Refresh</button>
+      <a class="btn" href="driver.html">Driver console &rarr;</a>
+      <a href="index.html" style="font-size:12px; color:var(--accent)">&larr; overview</a>
+    </div>
+  </div>
+
+  <div class="panel">
+    <section>
+      <h3>Open escalations</h3>
+      <div id="escalationList"><p class="empty-note">Loading&hellip;</p></div>
+    </section>
+    <section>
+      <h3>Pending approvals</h3>
+      <div id="approvalList"><p class="empty-note">Loading&hellip;</p></div>
+    </section>
+    <section>
+      <h3>Live locations</h3>
+      <div id="locationList"><p class="empty-note">Loading&hellip;</p></div>
+    </section>
+    <section>
+      <h3>Audit log</h3>
+      <div id="auditList"><p class="empty-note">Loading&hellip;</p></div>
+    </section>
+  </div>
+</div>
+
+<script src="shared.js"></script>
+<script>
+(function(){
+  var api = window.SetuHaul;
+  var threads = [];
+
+  function escalationCard(e){
+    var card = api.el("div", "card");
+    var top = api.el("div", "card-top");
+    top.appendChild(api.el("span", "card-id", e.exception_id));
+    var pills = api.el("div", null);
+    pills.appendChild(api.el("span", "pill", e.severity_code));
+    if (e.priority_code) pills.appendChild(api.el("span", "pill", e.priority_code + " priority"));
+    top.appendChild(pills);
+    card.appendChild(top);
+    card.appendChild(api.el("div", "card-meta",
+      e.thread_id + " · " + e.driver_id + " · " + (e.shipment_id || "no shipment") +
+      (e.customer_name ? " · " + e.customer_name : "")));
+    card.appendChild(api.el("div", "card-desc", e.description));
+    card.appendChild(api.el("div", "card-meta", e.reported_at));
+    return card;
+  }
+
+  function approvalCard(a){
+    var card = api.el("div", "card");
+    var top = api.el("div", "card-top");
+    top.appendChild(api.el("span", "card-id", a.appointment_id));
+    var pills = api.el("div", null);
+    pills.appendChild(api.el("span", "pill", a.priority_code));
+    pills.appendChild(api.el("span", "pill", a.dock_code + " " + a.dock_type));
+    top.appendChild(pills);
+    card.appendChild(top);
+    card.appendChild(api.el("div", "card-meta",
+      a.shipment_id + " · " + a.driver_id + (a.customer_name ? " · " + a.customer_name : "")));
+    card.appendChild(api.el("div", "card-desc",
+      "Slot " + (a.slot_start_ts || "").slice(11,16) + "-" + (a.slot_end_ts || "").slice(11,16) +
+      (a.expires_at ? " · hold expires " + a.expires_at.slice(11,16) : "")));
+
+    var actions = api.el("div", "card-actions");
+    var approveBtn = api.el("button", "btn ok", "Approve");
+    var rejectBtn = api.el("button", "btn warn", "Reject");
+    actions.appendChild(approveBtn);
+    actions.appendChild(rejectBtn);
+    card.appendChild(actions);
+
+    var rejectRow = api.el("div", "reject-row");
+    rejectRow.hidden = true;
+    var reasonInput = document.createElement("input");
+    reasonInput.type = "text";
+    reasonInput.placeholder = "Reason for rejecting...";
+    var confirmBtn = api.el("button", "btn warn", "Confirm reject");
+    rejectRow.appendChild(reasonInput);
+    rejectRow.appendChild(confirmBtn);
+    card.appendChild(rejectRow);
+
+    approveBtn.addEventListener("click", async function(){
+      approveBtn.disabled = true;
+      try{
+        await api.callApi({ action: "approve_appointment", appointment_id: a.appointment_id });
+        loadCoordinatorQueue();
+      }catch(e){ alert("Approve failed: " + e.message); approveBtn.disabled = false; }
+    });
+    rejectBtn.addEventListener("click", function(){ rejectRow.hidden = !rejectRow.hidden; });
+    confirmBtn.addEventListener("click", async function(){
+      confirmBtn.disabled = true;
+      try{
+        await api.callApi({ action: "reject_appointment", appointment_id: a.appointment_id,
+                             reason: reasonInput.value || "No reason given." });
+        loadCoordinatorQueue();
+      }catch(e){ alert("Reject failed: " + e.message); confirmBtn.disabled = false; }
+    });
+    return card;
+  }
+
+  function auditRow(r){
+    var row = api.el("div", "audit-row");
+    row.innerHTML = "<b>" + r.action + "</b> &middot; " + r.ts + " &middot; " +
+      (r.thread_id || "-") + " / " + (r.shipment_id || "-") + " &mdash; " +
+      String(r.detail || "").replace(/</g,"&lt;");
+    return row;
+  }
+
+  async function loadCoordinatorQueue(){
+    var escBox = document.getElementById("escalationList");
+    var apprBox = document.getElementById("approvalList");
+    var auditBox = document.getElementById("auditList");
+    try{
+      var data = await api.callApi({ action: "coordinator_queue" });
+      document.getElementById("clockReadoutCoord").textContent = api.formatClock(data.clock_ts);
+
+      escBox.innerHTML = "";
+      if (!data.escalations || !data.escalations.length){
+        escBox.appendChild(api.el("p", "empty-note", "No open escalations."));
+      } else {
+        data.escalations.forEach(function(e){ escBox.appendChild(escalationCard(e)); });
+      }
+
+      apprBox.innerHTML = "";
+      if (!data.pending_approvals || !data.pending_approvals.length){
+        apprBox.appendChild(api.el("p", "empty-note", "Nothing waiting on approval."));
+      } else {
+        data.pending_approvals.forEach(function(a){ apprBox.appendChild(approvalCard(a)); });
+      }
+
+      auditBox.innerHTML = "";
+      if (!data.audit_log || !data.audit_log.length){
+        auditBox.appendChild(api.el("p", "empty-note", "No actions logged yet this session."));
+      } else {
+        data.audit_log.forEach(function(r){ auditBox.appendChild(auditRow(r)); });
+      }
+    }catch(e){
+      escBox.innerHTML = ""; apprBox.innerHTML = ""; auditBox.innerHTML = "";
+      escBox.appendChild(api.el("div", "msg error", "Couldn't load coordinator queue: " + e.message));
+    }
+  }
+
+  function locationRow(driverId, location){
+    var row = api.el("div", "location-row");
+    row.appendChild(api.el("span", null, driverId));
+    row.appendChild(api.el("span", "pill",
+      location ? (location.lat.toFixed(3) + ", " + location.lon.toFixed(3) + " @ " + location.recorded_at.slice(11,16))
+                : "no location yet"));
+    return row;
+  }
+
+  async function loadLiveLocations(){
+    var box = document.getElementById("locationList");
+    try{
+      if (!threads.length){
+        var help = await api.callApi({ action: "help" });
+        threads = help.threads || [];
+      }
+      var driverIds = Array.from(new Set(threads.map(function(t){ return t.driver_id; })));
+      if (!driverIds.length){
+        box.innerHTML = "";
+        box.appendChild(api.el("p", "empty-note", "No drivers to show."));
+        return;
+      }
+      var rows = await Promise.all(driverIds.map(function(id){
+        return api.callApi({ action: "get_gps", entity_type: "DRIVER", entity_id: id })
+          .then(function(d){ return { id: id, location: d.location }; });
+      }));
+      box.innerHTML = "";
+      rows.forEach(function(r){ box.appendChild(locationRow(r.id, r.location)); });
+    }catch(e){
+      box.innerHTML = "";
+      box.appendChild(api.el("div", "msg error", "Couldn't load locations: " + e.message));
+    }
+  }
+
+  document.getElementById("refreshCoordBtn").addEventListener("click", function(){
+    loadCoordinatorQueue(); loadLiveLocations();
+  });
+
+  loadCoordinatorQueue();
+  loadLiveLocations();
+})();
+</script>
+</body>
+</html>

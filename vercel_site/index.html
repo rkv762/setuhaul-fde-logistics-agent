@@ -3,736 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SetuHaul Driver Chat</title>
-<meta name="description" content="Live browser chat for the deployed SetuHaul driver-exception agent -- report delays, ask for dock slots, and book in Hindi, Hinglish or English.">
+<title>SetuHaul Logistics -- Demo</title>
+<meta name="description" content="SetuHaul Logistics: a conversational exception-handling agent for driver delays and dock scheduling. Open the driver console or the coordinator console.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="shared.css">
 <style>
-:root{
-  --bg:#f4f1ec; --panel:#ffffff; --ink:#1c1a17; --muted:#746b5f;
-  --line:#e4ddd0; --accent:#c4621b; --accent-ink:#ffffff;
-  --agent-bubble:#efe7d8; --driver-bubble:#c4621b; --driver-ink:#fff9f0;
-  --ok:#3d7a4f; --warn:#b4511a; --chip:#ece4d4;
-  --font-display:'Space Grotesk',system-ui,sans-serif;
-  --font-body:'Inter',system-ui,sans-serif;
-  color-scheme: light;
+body{display:flex; min-height:100%}
+#page{max-width:760px; margin:auto; padding:40px 0 60px; display:flex; flex-direction:column; gap:28px}
+.hero h1{font-family:var(--font-display); font-size:34px; font-weight:700; margin:0 0 10px}
+.hero p{margin:0; color:var(--muted); font-size:15px; line-height:1.5; max-width:560px}
+.cards{display:flex; gap:18px; flex-wrap:wrap}
+.console-card{
+  flex:1; min-width:260px; background:var(--panel); border:1px solid var(--line); border-radius:16px;
+  padding:22px; display:flex; flex-direction:column; gap:10px; text-decoration:none; color:var(--ink);
 }
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#15130f; --panel:#1f1c16; --ink:#f3ede1; --muted:#a79c8a;
-    --line:#332e24; --accent:#e58a3d; --accent-ink:#1c1206;
-    --agent-bubble:#2a2619; --driver-bubble:#e58a3d; --driver-ink:#1c1206;
-    --ok:#6fcf87; --warn:#f0a35c; --chip:#2a2619;
-    color-scheme: dark;
-  }
+.console-card:hover{border-color:var(--accent)}
+.console-card .icon{font-size:26px}
+.console-card h2{font-family:var(--font-display); font-size:19px; margin:0}
+.console-card p{margin:0; font-size:13.5px; color:var(--muted); line-height:1.5}
+.console-card ul{margin:2px 0 0; padding-left:18px; font-size:12.5px; color:var(--muted); line-height:1.6}
+.console-card .go{
+  margin-top:auto; align-self:flex-start; background:var(--accent); color:var(--accent-ink);
+  font-weight:600; font-size:13px; padding:8px 14px; border-radius:9px;
 }
-:root[data-theme="dark"]{
-  --bg:#15130f; --panel:#1f1c16; --ink:#f3ede1; --muted:#a79c8a;
-  --line:#332e24; --accent:#e58a3d; --accent-ink:#1c1206;
-  --agent-bubble:#2a2619; --driver-bubble:#e58a3d; --driver-ink:#1c1206;
-  --ok:#6fcf87; --warn:#f0a35c; --chip:#2a2619;
-  color-scheme: dark;
+.note{
+  background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px;
+  font-size:12.5px; color:var(--muted); line-height:1.6;
 }
-*{box-sizing:border-box}
-html,body{height:100%; margin:0}
-body{
-  background:var(--bg); color:var(--ink); font-family:var(--font-body);
-  padding-left:max(16px, env(safe-area-inset-left,0px));
-  padding-right:max(16px, env(safe-area-inset-right,0px));
-  overflow:hidden;
-}
-#app{
-  display:flex; height:100%; max-width:1040px; margin:0 auto;
-  padding-block:16px; gap:16px;
-}
-.sidebar{
-  width:280px; flex:0 0 280px; background:var(--panel); border:1px solid var(--line);
-  border-radius:14px; display:flex; flex-direction:column; overflow:hidden; min-width:0;
-}
-.sidebar-head{
-  padding:16px 16px 12px; border-bottom:1px solid var(--line);
-}
-.sidebar-head h1{
-  font-family:var(--font-display); font-size:18px; font-weight:700; margin:0 0 2px;
-}
-.sidebar-head p{margin:0; font-size:12px; color:var(--muted)}
-.thread-list{flex:1; overflow-y:auto; padding:8px}
-.thread-item{
-  width:100%; text-align:left; background:none; border:none; cursor:pointer;
-  padding:10px 10px; border-radius:10px; display:flex; flex-direction:column; gap:2px;
-  color:var(--ink); font:inherit;
-}
-.thread-item:hover{background:var(--agent-bubble)}
-.thread-item.active{background:var(--accent); color:var(--accent-ink)}
-.thread-item .tid{font-family:var(--font-display); font-weight:600; font-size:13px}
-.thread-item .meta{font-size:11.5px; opacity:.8; display:flex; gap:6px; flex-wrap:wrap}
-.pill{
-  display:inline-block; padding:1px 7px; border-radius:99px; font-size:10.5px;
-  background:var(--chip); color:var(--muted); font-weight:600; letter-spacing:.02em;
-}
-.thread-item.active .pill{background:rgba(255,255,255,.25); color:var(--accent-ink)}
-.sidebar-foot{padding:10px; border-top:1px solid var(--line); display:flex; gap:8px}
-.main{
-  flex:1; min-width:0; display:flex; flex-direction:column; background:var(--panel);
-  border:1px solid var(--line); border-radius:14px; overflow:hidden;
-}
-.chat-head{
-  padding:14px 18px; border-bottom:1px solid var(--line);
-  display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
-}
-.chat-head .who{display:flex; flex-direction:column; gap:1px; min-width:0}
-.chat-head .who b{font-family:var(--font-display); font-size:15px}
-.chat-head .who span{font-size:12px; color:var(--muted)}
-.clock-box{
-  display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted);
-  font-variant-numeric:tabular-nums;
-}
-.btn{
-  border:1px solid var(--line); background:var(--panel); color:var(--ink);
-  font:inherit; font-size:12.5px; font-weight:600; padding:7px 11px; border-radius:9px;
-  cursor:pointer; white-space:nowrap;
-}
-.btn:hover{background:var(--agent-bubble)}
-.btn.primary{background:var(--accent); color:var(--accent-ink); border-color:var(--accent)}
-.btn.primary:hover{filter:brightness(1.06)}
-.btn:disabled{opacity:.5; cursor:default}
-.messages{flex:1; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:10px}
-.msg{max-width:78%; padding:10px 13px; border-radius:14px; font-size:14px; line-height:1.45; white-space:pre-wrap}
-.msg.driver{align-self:flex-end; background:var(--driver-bubble); color:var(--driver-ink); border-bottom-right-radius:4px}
-.msg.agent{align-self:flex-start; background:var(--agent-bubble); color:var(--ink); border-bottom-left-radius:4px}
-.msg.system{align-self:center; background:none; color:var(--muted); font-size:12px; font-style:italic; max-width:100%; text-align:center}
-.msg.error{align-self:center; background:none; color:var(--warn); font-size:12.5px; text-align:center; max-width:100%}
-.empty-state{margin:auto; text-align:center; color:var(--muted); max-width:320px; padding:20px}
-.empty-state b{display:block; font-family:var(--font-display); color:var(--ink); font-size:16px; margin-bottom:6px}
-.chips:not([hidden]){display:flex; gap:6px; flex-wrap:wrap; padding:0 18px 12px}
-.chip{
-  background:var(--chip); color:var(--ink); border:none; border-radius:99px;
-  padding:6px 12px; font-size:12px; cursor:pointer; font:inherit;
-}
-.chip:hover{background:var(--agent-bubble)}
-.composer{
-  display:flex; gap:8px; padding:12px; border-top:1px solid var(--line);
-  padding-bottom:max(12px, env(safe-area-inset-bottom,0px));
-}
-.composer input{
-  flex:1; min-width:0; border:1px solid var(--line); border-radius:11px; padding:11px 13px;
-  font:inherit; font-size:14px; background:var(--bg); color:var(--ink);
-}
-.composer input:focus{outline:2px solid var(--accent); outline-offset:-1px}
-.sidebar-toggle{display:none}
-.view-tabs{display:flex; gap:4px; padding:10px 10px 0}
-.tab{
-  border:none; background:none; color:var(--muted); font:inherit; font-weight:600;
-  font-size:13px; padding:9px 14px; border-radius:9px 9px 0 0; cursor:pointer;
-}
-.tab.active{background:var(--agent-bubble); color:var(--ink)}
-#driverView:not([hidden]), #coordinatorView:not([hidden]){flex:1; min-height:0; display:flex; flex-direction:column}
-.coord-head{
-  padding:14px 18px; border-bottom:1px solid var(--line);
-  display:flex; align-items:center; justify-content:space-between; gap:10px;
-}
-.coord-head b{font-family:var(--font-display); font-size:15px}
-.coord-body{flex:1; overflow-y:auto; padding:16px 18px; display:flex; flex-direction:column; gap:20px}
-.coord-body h3{
-  font-family:var(--font-display); font-size:13px; text-transform:uppercase; letter-spacing:.04em;
-  color:var(--muted); margin:0 0 8px;
-}
-.card{
-  border:1px solid var(--line); border-radius:11px; padding:11px 13px; margin-bottom:8px;
-  display:flex; flex-direction:column; gap:6px; background:var(--bg);
-}
-.card-top{display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap}
-.card-id{font-family:var(--font-display); font-weight:600; font-size:13px}
-.card-meta{font-size:12px; color:var(--muted)}
-.card-desc{font-size:13px}
-.card-actions{display:flex; gap:8px; margin-top:2px}
-.btn.ok{background:var(--ok); color:#fff; border-color:var(--ok)}
-.btn.warn{background:transparent; color:var(--warn); border-color:var(--warn)}
-.reject-row:not([hidden]){display:flex; gap:6px; margin-top:4px}
-.reject-row input{
-  flex:1; border:1px solid var(--line); border-radius:8px; padding:6px 9px; font:inherit;
-  font-size:12.5px; background:var(--panel); color:var(--ink);
-}
-.audit-row{font-size:12px; color:var(--muted); padding:5px 0; border-bottom:1px dashed var(--line)}
-.audit-row b{color:var(--ink); font-weight:600}
-.empty-note{font-size:12.5px; color:var(--muted); font-style:italic}
-#driverView{position:relative}
-.login-gate{
-  position:absolute; inset:0; background:rgba(20,16,8,.6);
-  align-items:center; justify-content:center; z-index:5; padding:20px;
-}
-.login-gate:not([hidden]){display:flex}
-.login-card{
-  background:var(--panel); border:1px solid var(--line); border-radius:14px;
-  padding:20px; width:100%; max-width:280px; display:flex; flex-direction:column; gap:10px;
-}
-.login-card h3{margin:0; font-family:var(--font-display); font-size:16px}
-.login-hint{margin:0; font-size:12px; color:var(--muted)}
-.login-card input{
-  border:1px solid var(--line); border-radius:9px; padding:9px 11px; font:inherit;
-  font-size:14px; background:var(--bg); color:var(--ink);
-}
-.login-error{margin:0; font-size:12px; color:var(--warn)}
-.gps-row:not([hidden]){display:flex; gap:6px; flex-wrap:wrap; padding:0 18px 12px}
-.location-row{
-  display:flex; justify-content:space-between; align-items:center; gap:8px;
-  padding:7px 0; border-bottom:1px dashed var(--line); font-size:12.5px;
-}
-.location-row:last-child{border-bottom:none}
-@media (max-width: 760px){
-  #app{padding-block:0; gap:0}
-  .sidebar{
-    position:fixed; inset:0; z-index:20; width:auto; border-radius:0; border:none;
-    transform:translateX(-100%); transition:transform .2s ease;
-  }
-  .sidebar.open{transform:translateX(0)}
-  .main{border-radius:0; border:none}
-  .sidebar-toggle{display:inline-flex}
-  .msg{max-width:88%}
-}
+.note b{color:var(--ink)}
+.foot{display:flex; gap:16px; flex-wrap:wrap; font-size:12.5px; color:var(--muted)}
+.foot a{color:var(--accent); text-decoration:none}
+.foot a:hover{text-decoration:underline}
 </style>
 </head>
 <body>
 
-<div id="app">
-  <aside class="sidebar" id="sidebar">
-    <div class="sidebar-head">
-      <h1>SetuHaul</h1>
-      <p>Driver exception chat &mdash; demo</p>
-    </div>
-    <div class="thread-list" id="threadList">
-      <div class="msg system">Loading threads&hellip;</div>
-    </div>
-    <div class="sidebar-foot">
-      <button class="btn" id="resetBtn" style="flex:1">Reset demo</button>
-    </div>
-  </aside>
+<div id="page">
+  <div class="hero">
+    <h1>SetuHaul Logistics</h1>
+    <p>A conversational exception-handling agent for driver delays and dock scheduling &mdash; rule-based by
+      default, with a model used only at the edge for genuinely ambiguous free text. Open either console below
+      to see it the way each side actually uses it.</p>
+  </div>
 
-  <main class="main">
-    <div class="view-tabs">
-      <button class="tab active" id="tabDriver" data-view="driver">Driver chat</button>
-      <button class="tab" id="tabCoord" data-view="coordinator">Coordinator</button>
-    </div>
+  <div class="cards">
+    <a class="console-card" href="driver.html">
+      <span class="icon">&#128667;</span>
+      <h2>Driver console</h2>
+      <p>What a driver sees on their phone, in Hindi, Hinglish or English.</p>
+      <ul>
+        <li>Log in with driver ID + PIN (demo PIN: 1234)</li>
+        <li>Report a delay, compare slot options, book one</li>
+        <li>Simulate a GPS ping to trigger auto-arrival detection</li>
+      </ul>
+      <span class="go">Open driver console &rarr;</span>
+    </a>
 
-    <div id="driverView">
-      <div class="chat-head">
-        <div class="who">
-          <button class="btn sidebar-toggle" id="menuBtn" aria-label="Threads">&#9776;</button>
-        </div>
-        <div class="who" id="chatTitle" style="flex:1; min-width:120px">
-          <b>Select a thread</b>
-          <span>&nbsp;</span>
-        </div>
-        <div class="clock-box">
-          <span id="clockReadout">clock &mdash;</span>
-          <button class="btn" id="advanceBtn" title="Advance the simulated clock 15 minutes">+15m</button>
-        </div>
-      </div>
-      <div class="messages" id="messages">
-        <div class="empty-state">
-          <b>Pick a driver thread</b>
-          Choose one on the left, then write in Hindi, Hinglish or English &mdash; the agent replies the same way.
-        </div>
-      </div>
-      <div class="gps-row" id="gpsRow" hidden>
-        <button class="btn" id="gpsFarBtn">&#128205; Simulate: still far away</button>
-        <button class="btn" id="gpsNearBtn">&#128205; Simulate: arrived at facility</button>
-      </div>
-      <div class="chips" id="chips" hidden>
-        <button class="chip" data-text="1 baje ke baad kaunsa slot mil sakta hai agar main 12:45 tak pahunch jaun?">ask for options</button>
-        <button class="chip" data-text="Mujhe ek ghanta ki der ho gayi hai.">report a delay</button>
-        <button class="chip" data-text="pehla wala le lo">book the first option</button>
-        <button class="chip" data-text="kya status hai mera slot ka?">check status</button>
-      </div>
-      <form class="composer" id="composer">
-        <input id="input" type="text" placeholder="Likhiye... (Hindi, Hinglish ya English)" autocomplete="off" disabled>
-        <button class="btn primary" type="submit" id="sendBtn" disabled>Send</button>
-      </form>
+    <a class="console-card" href="coordinator.html">
+      <span class="icon">&#128188;</span>
+      <h2>Coordinator console</h2>
+      <p>What a SetuHaul warehouse coordinator reviews, for the same session.</p>
+      <ul>
+        <li>Open escalations the agent couldn't resolve alone</li>
+        <li>Holds waiting on manual approval, with approve/reject</li>
+        <li>Live driver/truck locations and the full audit log</li>
+      </ul>
+      <span class="go">Open coordinator console &rarr;</span>
+    </a>
+  </div>
 
-      <div class="login-gate" id="loginGate" hidden>
-        <div class="login-card">
-          <h3 id="loginTitle">Driver login</h3>
-          <p class="login-hint">Demo PIN for every driver: <b>1234</b></p>
-          <input id="loginDriverId" type="text" placeholder="Driver ID" readonly>
-          <input id="loginPin" type="password" placeholder="PIN" inputmode="numeric" maxlength="8">
-          <button class="btn primary" id="loginBtn">Log in</button>
-          <p class="login-error" id="loginError" hidden></p>
-        </div>
-      </div>
-    </div>
+  <div class="note">
+    Both consoles share the same live backend session (kept in your browser's local storage), so whatever a
+    driver does in the first one shows up in the second. <b>Open the driver console first</b>, send a message
+    or two, then open the coordinator console to see it reflected there.
+  </div>
 
-    <div id="coordinatorView" hidden>
-      <div class="coord-head">
-        <b>Coordinator console</b>
-        <div class="clock-box">
-          <span id="clockReadoutCoord">clock &mdash;</span>
-          <button class="btn" id="refreshCoordBtn">Refresh</button>
-        </div>
-      </div>
-      <div class="coord-body">
-        <section>
-          <h3>Open escalations</h3>
-          <div id="escalationList"><p class="empty-note">Loading&hellip;</p></div>
-        </section>
-        <section>
-          <h3>Pending approvals</h3>
-          <div id="approvalList"><p class="empty-note">Loading&hellip;</p></div>
-        </section>
-        <section>
-          <h3>Live locations</h3>
-          <div id="locationList"><p class="empty-note">Loading&hellip;</p></div>
-        </section>
-        <section>
-          <h3>Audit log</h3>
-          <div id="auditList"><p class="empty-note">Loading&hellip;</p></div>
-        </section>
-      </div>
-    </div>
-  </main>
+  <div class="foot">
+    <a href="https://github.com/rkv762/setuhaul-fde-logistics-agent" target="_blank" rel="noopener">Source code on GitHub</a>
+    <a href="https://github.com/rkv762/setuhaul-fde-logistics-agent/blob/master/docs/04_deployment.md" target="_blank" rel="noopener">Deployment &amp; API docs</a>
+  </div>
 </div>
 
-<script>
-(function(){
-  var ENDPOINT = "https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2.on.aws/";
-  var API_KEY = "REPLACE_WITH_YOUR_OWN_API_KEY";
-
-  // Jaipur Distribution Centre (FAC-JAI-01), and a point far enough away
-  // (Delhi) that the GPS-proximity check never treats it as "arrived" --
-  // used only by the two simulate buttons, since this demo has no real
-  // phone/device to read an actual location from.
-  var NEAR_FACILITY_COORDS = { lat: 26.9130, lon: 75.7880 };
-  var FAR_FROM_FACILITY_COORDS = { lat: 28.6139, lon: 77.2090 };
-
-  var state = {
-    sessionId: null,
-    threads: [],
-    activeThread: null,
-    histories: {},   // thread_id -> [{who, text}]
-    clockTs: null,
-    busy: false,
-    authenticatedDrivers: {},   // driver_id -> true, client-side mirror of the server's session gate
-  };
-
-  function loadLocal(){
-    try{
-      var raw = localStorage.getItem("setuhaul_demo_state");
-      if (raw){
-        var saved = JSON.parse(raw);
-        state.sessionId = saved.sessionId || null;
-        state.histories = saved.histories || {};
-        state.authenticatedDrivers = saved.authenticatedDrivers || {};
-      }
-    }catch(e){}
-  }
-  function saveLocal(){
-    try{
-      localStorage.setItem("setuhaul_demo_state", JSON.stringify({
-        sessionId: state.sessionId, histories: state.histories,
-        authenticatedDrivers: state.authenticatedDrivers
-      }));
-    }catch(e){}
-  }
-
-  function el(tag, cls, text){
-    var n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text !== undefined) n.textContent = text;
-    return n;
-  }
-
-  async function callApi(body){
-    var payload = Object.assign({}, body);
-    if (state.sessionId) payload.session_id = state.sessionId;
-    var res = await fetch(ENDPOINT, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Api-Key": API_KEY },
-      body: JSON.stringify(payload)
-    });
-    var data = await res.json().catch(function(){ return null; });
-    if (!res.ok){
-      throw new Error((data && (data.error || data.message)) || ("HTTP " + res.status));
-    }
-    if (data && data.session_id) state.sessionId = data.session_id;
-    if (data && data.clock_ts) state.clockTs = data.clock_ts;
-    return data;
-  }
-
-  function renderClock(){
-    document.getElementById("clockReadout").textContent =
-      state.clockTs ? ("clock " + state.clockTs.slice(0,16).replace("T"," ")) : "clock —";
-  }
-
-  function renderThreadList(){
-    var list = document.getElementById("threadList");
-    list.innerHTML = "";
-    if (!state.threads.length){
-      list.appendChild(el("div", "msg system", "No threads found."));
-      return;
-    }
-    state.threads.forEach(function(t){
-      var btn = el("button", "thread-item" + (t.thread_id === state.activeThread ? " active" : ""));
-      var tid = el("div", "tid", t.thread_id + (t.customer_name ? " · " + t.customer_name : ""));
-      var meta = el("div", "meta");
-      meta.appendChild(el("span", "pill", t.driver_id));
-      if (t.shipment_id) meta.appendChild(el("span", "pill", t.shipment_id));
-      meta.appendChild(el("span", "pill", t.thread_status));
-      btn.appendChild(tid);
-      btn.appendChild(meta);
-      btn.addEventListener("click", function(){ selectThread(t.thread_id); });
-      list.appendChild(btn);
-    });
-  }
-
-  function renderMessages(){
-    var box = document.getElementById("messages");
-    box.innerHTML = "";
-    var hist = state.histories[state.activeThread] || [];
-    if (!hist.length){
-      var empty = el("div", "empty-state");
-      empty.appendChild(el("b", null, "Say hello"));
-      empty.appendChild(document.createTextNode(
-        "Report a delay, ask for slots, or check status — try a chip below, or type your own."
-      ));
-      box.appendChild(empty);
-      return;
-    }
-    hist.forEach(function(m){
-      box.appendChild(el("div", "msg " + m.who, m.text));
-    });
-    box.scrollTop = box.scrollHeight;
-  }
-
-  function selectThread(threadId){
-    state.activeThread = threadId;
-    var t = state.threads.find(function(x){ return x.thread_id === threadId; });
-    var title = document.getElementById("chatTitle");
-    title.innerHTML = "";
-    title.appendChild(el("b", null, threadId));
-    title.appendChild(el("span", null, t ? (t.driver_id + " · " + (t.shipment_id || "no shipment yet")) : ""));
-    document.getElementById("input").disabled = false;
-    document.getElementById("sendBtn").disabled = false;
-    document.getElementById("chips").hidden = false;
-    document.getElementById("gpsRow").hidden = false;
-    document.getElementById("sidebar").classList.remove("open");
-    renderThreadList();
-    renderMessages();
-    showLoginGateIfNeeded(t);
-    saveLocal();
-  }
-
-  function showLoginGateIfNeeded(thread){
-    var gate = document.getElementById("loginGate");
-    if (!thread || state.authenticatedDrivers[thread.driver_id]){
-      gate.hidden = true;
-      return;
-    }
-    document.getElementById("loginDriverId").value = thread.driver_id;
-    document.getElementById("loginPin").value = "";
-    document.getElementById("loginError").hidden = true;
-    gate.hidden = false;
-  }
-
-  document.getElementById("loginBtn").addEventListener("click", async function(){
-    var driverId = document.getElementById("loginDriverId").value;
-    var pin = document.getElementById("loginPin").value;
-    var errBox = document.getElementById("loginError");
-    errBox.hidden = true;
-    if (!pin){ errBox.textContent = "Enter the PIN."; errBox.hidden = false; return; }
-    try{
-      var data = await callApi({ action: "login", driver_id: driverId, pin: pin });
-      if (data.authenticated){
-        state.authenticatedDrivers[driverId] = true;
-        document.getElementById("loginGate").hidden = true;
-        saveLocal();
-      } else {
-        errBox.textContent = "Wrong PIN for " + driverId + ".";
-        errBox.hidden = false;
-      }
-    }catch(e){
-      errBox.textContent = "Login failed: " + e.message;
-      errBox.hidden = false;
-    }
-  });
-
-  async function sendGpsPing(coords){
-    if (!state.activeThread || state.busy) return;
-    state.busy = true;
-    try{
-      var data = await callApi({
-        action: "gps_ping", thread_id: state.activeThread, entity_type: "DRIVER",
-        lat: coords.lat, lon: coords.lon,
-      });
-      appendMessage("system", "Location sent (" + coords.lat.toFixed(3) + ", " + coords.lon.toFixed(3) + ")");
-      if (data.reply) appendMessage("agent", data.reply);
-      renderClock();
-    }catch(e){
-      appendMessage("error", "Location didn't go through: " + e.message);
-    }finally{
-      state.busy = false;
-    }
-  }
-  document.getElementById("gpsFarBtn").addEventListener("click", function(){ sendGpsPing(FAR_FROM_FACILITY_COORDS); });
-  document.getElementById("gpsNearBtn").addEventListener("click", function(){ sendGpsPing(NEAR_FACILITY_COORDS); });
-
-  function appendMessage(who, text){
-    if (!state.histories[state.activeThread]) state.histories[state.activeThread] = [];
-    state.histories[state.activeThread].push({ who: who, text: text });
-    renderMessages();
-    saveLocal();
-  }
-
-  async function init(){
-    loadLocal();
-    try{
-      var data = await callApi({ action: "help" });
-      state.threads = data.threads || [];
-      renderClock();
-      renderThreadList();
-      saveLocal();
-    }catch(e){
-      document.getElementById("threadList").innerHTML = "";
-      document.getElementById("threadList").appendChild(el("div", "msg error", "Couldn't load threads: " + e.message));
-    }
-  }
-
-  async function sendMessage(text){
-    if (!state.activeThread || state.busy || !text.trim()) return;
-    state.busy = true;
-    document.getElementById("sendBtn").disabled = true;
-    appendMessage("driver", text);
-    var typing = el("div", "msg agent", "…");
-    document.getElementById("messages").appendChild(typing);
-    document.getElementById("messages").scrollTop = 1e9;
-    try{
-      var data = await callApi({ thread_id: state.activeThread, message: text });
-      typing.remove();
-      appendMessage("agent", data.reply || "(no reply)");
-      renderClock();
-    }catch(e){
-      typing.remove();
-      // The server re-checks login on every call (the client-side gate is
-      // only a convenience mirror) -- if its own session ever forgot this
-      // driver (e.g. a cold start), re-show the login gate instead of just
-      // leaving a dead-end error bubble.
-      if (/must log in first/i.test(e.message)){
-        var t = state.threads.find(function(x){ return x.thread_id === state.activeThread; });
-        delete state.authenticatedDrivers[t ? t.driver_id : ""];
-        showLoginGateIfNeeded(t);
-      }
-      appendMessage("error", "Message didn't go through: " + e.message);
-    }finally{
-      state.busy = false;
-      document.getElementById("sendBtn").disabled = false;
-    }
-  }
-
-  document.getElementById("composer").addEventListener("submit", function(ev){
-    ev.preventDefault();
-    var input = document.getElementById("input");
-    var text = input.value;
-    input.value = "";
-    sendMessage(text);
-  });
-
-  document.getElementById("chips").addEventListener("click", function(ev){
-    var btn = ev.target.closest(".chip");
-    if (!btn) return;
-    document.getElementById("input").value = btn.dataset.text;
-    document.getElementById("input").focus();
-  });
-
-  document.getElementById("menuBtn").addEventListener("click", function(){
-    document.getElementById("sidebar").classList.toggle("open");
-  });
-
-  document.getElementById("advanceBtn").addEventListener("click", async function(){
-    try{
-      await callApi({ action: "help", advance_minutes: 15 });
-      renderClock();
-      if (state.activeThread){
-        appendMessage("system", "Clock advanced 15 minutes -> " + state.clockTs.slice(11,16));
-      }
-    }catch(e){
-      if (state.activeThread) appendMessage("error", "Couldn't advance the clock: " + e.message);
-    }
-  });
-
-  // -- coordinator console -------------------------------------------
-
-  function escalationCard(e){
-    var card = el("div", "card");
-    var top = el("div", "card-top");
-    top.appendChild(el("span", "card-id", e.exception_id));
-    var pills = el("div", null);
-    pills.appendChild(el("span", "pill", e.severity_code));
-    if (e.priority_code) pills.appendChild(el("span", "pill", e.priority_code + " priority"));
-    top.appendChild(pills);
-    card.appendChild(top);
-    card.appendChild(el("div", "card-meta",
-      e.thread_id + " · " + e.driver_id + " · " + (e.shipment_id || "no shipment") +
-      (e.customer_name ? " · " + e.customer_name : "")));
-    card.appendChild(el("div", "card-desc", e.description));
-    card.appendChild(el("div", "card-meta", e.reported_at));
-    return card;
-  }
-
-  function approvalCard(a){
-    var card = el("div", "card");
-    var top = el("div", "card-top");
-    top.appendChild(el("span", "card-id", a.appointment_id));
-    var pills = el("div", null);
-    pills.appendChild(el("span", "pill", a.priority_code));
-    pills.appendChild(el("span", "pill", a.dock_code + " " + a.dock_type));
-    top.appendChild(pills);
-    card.appendChild(top);
-    card.appendChild(el("div", "card-meta",
-      a.shipment_id + " · " + a.driver_id + (a.customer_name ? " · " + a.customer_name : "")));
-    card.appendChild(el("div", "card-desc",
-      "Slot " + (a.slot_start_ts || "").slice(11,16) + "-" + (a.slot_end_ts || "").slice(11,16) +
-      (a.expires_at ? " · hold expires " + a.expires_at.slice(11,16) : "")));
-
-    var actions = el("div", "card-actions");
-    var approveBtn = el("button", "btn ok", "Approve");
-    var rejectBtn = el("button", "btn warn", "Reject");
-    actions.appendChild(approveBtn);
-    actions.appendChild(rejectBtn);
-    card.appendChild(actions);
-
-    var rejectRow = el("div", "reject-row");
-    rejectRow.hidden = true;
-    var reasonInput = document.createElement("input");
-    reasonInput.type = "text";
-    reasonInput.placeholder = "Reason for rejecting...";
-    var confirmBtn = el("button", "btn warn", "Confirm reject");
-    rejectRow.appendChild(reasonInput);
-    rejectRow.appendChild(confirmBtn);
-    card.appendChild(rejectRow);
-
-    approveBtn.addEventListener("click", async function(){
-      approveBtn.disabled = true;
-      try{
-        await callApi({ action: "approve_appointment", appointment_id: a.appointment_id });
-        loadCoordinatorQueue();
-      }catch(e){ alert("Approve failed: " + e.message); approveBtn.disabled = false; }
-    });
-    rejectBtn.addEventListener("click", function(){ rejectRow.hidden = !rejectRow.hidden; });
-    confirmBtn.addEventListener("click", async function(){
-      confirmBtn.disabled = true;
-      try{
-        await callApi({ action: "reject_appointment", appointment_id: a.appointment_id,
-                         reason: reasonInput.value || "No reason given." });
-        loadCoordinatorQueue();
-      }catch(e){ alert("Reject failed: " + e.message); confirmBtn.disabled = false; }
-    });
-    return card;
-  }
-
-  function auditRow(r){
-    var row = el("div", "audit-row");
-    row.innerHTML = "<b>" + r.action + "</b> &middot; " + r.ts + " &middot; " +
-      (r.thread_id || "-") + " / " + (r.shipment_id || "-") + " &mdash; " +
-      String(r.detail || "").replace(/</g,"&lt;");
-    return row;
-  }
-
-  async function loadCoordinatorQueue(){
-    var escBox = document.getElementById("escalationList");
-    var apprBox = document.getElementById("approvalList");
-    var auditBox = document.getElementById("auditList");
-    try{
-      var data = await callApi({ action: "coordinator_queue" });
-      renderClock();
-      document.getElementById("clockReadoutCoord").textContent = document.getElementById("clockReadout").textContent;
-
-      escBox.innerHTML = "";
-      if (!data.escalations || !data.escalations.length){
-        escBox.appendChild(el("p", "empty-note", "No open escalations."));
-      } else {
-        data.escalations.forEach(function(e){ escBox.appendChild(escalationCard(e)); });
-      }
-
-      apprBox.innerHTML = "";
-      if (!data.pending_approvals || !data.pending_approvals.length){
-        apprBox.appendChild(el("p", "empty-note", "Nothing waiting on approval."));
-      } else {
-        data.pending_approvals.forEach(function(a){ apprBox.appendChild(approvalCard(a)); });
-      }
-
-      auditBox.innerHTML = "";
-      if (!data.audit_log || !data.audit_log.length){
-        auditBox.appendChild(el("p", "empty-note", "No actions logged yet this session."));
-      } else {
-        data.audit_log.forEach(function(r){ auditBox.appendChild(auditRow(r)); });
-      }
-    }catch(e){
-      escBox.innerHTML = ""; apprBox.innerHTML = ""; auditBox.innerHTML = "";
-      escBox.appendChild(el("div", "msg error", "Couldn't load coordinator queue: " + e.message));
-    }
-  }
-
-  function locationRow(driverId, location){
-    var row = el("div", "location-row");
-    row.appendChild(el("span", null, driverId));
-    row.appendChild(el("span", "pill",
-      location ? (location.lat.toFixed(3) + ", " + location.lon.toFixed(3) + " @ " + location.recorded_at.slice(11,16))
-                : "no location yet"));
-    return row;
-  }
-
-  async function loadLiveLocations(){
-    var box = document.getElementById("locationList");
-    var driverIds = Array.from(new Set(state.threads.map(function(t){ return t.driver_id; })));
-    if (!driverIds.length){
-      box.innerHTML = "";
-      box.appendChild(el("p", "empty-note", "No drivers to show."));
-      return;
-    }
-    try{
-      var rows = await Promise.all(driverIds.map(function(id){
-        return callApi({ action: "get_gps", entity_type: "DRIVER", entity_id: id })
-          .then(function(d){ return { id: id, location: d.location }; });
-      }));
-      box.innerHTML = "";
-      rows.forEach(function(r){ box.appendChild(locationRow(r.id, r.location)); });
-    }catch(e){
-      box.innerHTML = "";
-      box.appendChild(el("div", "msg error", "Couldn't load locations: " + e.message));
-    }
-  }
-
-  function switchView(view){
-    document.getElementById("driverView").hidden = view !== "driver";
-    document.getElementById("coordinatorView").hidden = view !== "coordinator";
-    document.getElementById("tabDriver").classList.toggle("active", view === "driver");
-    document.getElementById("tabCoord").classList.toggle("active", view === "coordinator");
-    if (view === "coordinator"){ loadCoordinatorQueue(); loadLiveLocations(); }
-  }
-  document.getElementById("tabDriver").addEventListener("click", function(){ switchView("driver"); });
-  document.getElementById("tabCoord").addEventListener("click", function(){ switchView("coordinator"); });
-  document.getElementById("refreshCoordBtn").addEventListener("click", function(){
-    loadCoordinatorQueue(); loadLiveLocations();
-  });
-
-  document.getElementById("resetBtn").addEventListener("click", async function(){
-    state.sessionId = null;
-    state.histories = {};
-    state.activeThread = null;
-    state.clockTs = null;
-    state.authenticatedDrivers = {};
-    saveLocal();
-    document.getElementById("chatTitle").innerHTML = "<b>Select a thread</b><span>&nbsp;</span>";
-    document.getElementById("input").disabled = true;
-    document.getElementById("sendBtn").disabled = true;
-    document.getElementById("chips").hidden = true;
-    document.getElementById("gpsRow").hidden = true;
-    document.getElementById("loginGate").hidden = true;
-    document.getElementById("messages").innerHTML =
-      '<div class="empty-state"><b>Pick a driver thread</b>Choose one on the left, then write in Hindi, Hinglish or English.</div>';
-    switchView("driver");
-    init();
-  });
-
-  init();
-})();
-</script>
 </body>
 </html>

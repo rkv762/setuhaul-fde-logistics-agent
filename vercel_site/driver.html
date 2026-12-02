@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SetuHaul Driver Console</title>
+<meta name="description" content="Live browser chat for the deployed SetuHaul driver-exception agent -- report delays, ask for dock slots, and book in Hindi, Hinglish or English.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="shared.css">
+<style>
+body{overflow:hidden}
+#app{
+  display:flex; height:100%; max-width:1040px; margin:0 auto;
+  padding-block:16px; gap:16px;
+}
+.sidebar{
+  width:280px; flex:0 0 280px; background:var(--panel); border:1px solid var(--line);
+  border-radius:14px; display:flex; flex-direction:column; overflow:hidden; min-width:0;
+}
+.sidebar-head{padding:16px 16px 12px; border-bottom:1px solid var(--line)}
+.sidebar-head h1{font-family:var(--font-display); font-size:18px; font-weight:700; margin:0 0 2px}
+.sidebar-head p{margin:0; font-size:12px; color:var(--muted)}
+.sidebar-head a{font-size:12px; color:var(--accent)}
+.thread-list{flex:1; overflow-y:auto; padding:8px}
+.thread-item{
+  width:100%; text-align:left; background:none; border:none; cursor:pointer;
+  padding:10px 10px; border-radius:10px; display:flex; flex-direction:column; gap:2px;
+  color:var(--ink); font:inherit;
+}
+.thread-item:hover{background:var(--agent-bubble)}
+.thread-item.active{background:var(--accent); color:var(--accent-ink)}
+.thread-item .tid{font-family:var(--font-display); font-weight:600; font-size:13px}
+.thread-item .meta{font-size:11.5px; opacity:.8; display:flex; gap:6px; flex-wrap:wrap}
+.thread-item.active .pill{background:rgba(255,255,255,.25); color:var(--accent-ink)}
+.sidebar-foot{padding:10px; border-top:1px solid var(--line); display:flex; gap:8px}
+.main{
+  flex:1; min-width:0; display:flex; flex-direction:column; background:var(--panel);
+  border:1px solid var(--line); border-radius:14px; overflow:hidden; position:relative;
+}
+.chat-head{
+  padding:14px 18px; border-bottom:1px solid var(--line);
+  display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+}
+.chat-head .who{display:flex; flex-direction:column; gap:1px; min-width:0}
+.chat-head .who b{font-family:var(--font-display); font-size:15px}
+.chat-head .who span{font-size:12px; color:var(--muted)}
+.messages{flex:1; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:10px}
+.empty-state{margin:auto; text-align:center; color:var(--muted); max-width:320px; padding:20px}
+.empty-state b{display:block; font-family:var(--font-display); color:var(--ink); font-size:16px; margin-bottom:6px}
+.chips:not([hidden]){display:flex; gap:6px; flex-wrap:wrap; padding:0 18px 12px}
+.chip{
+  background:var(--chip); color:var(--ink); border:none; border-radius:99px;
+  padding:6px 12px; font-size:12px; cursor:pointer; font:inherit;
+}
+.chip:hover{background:var(--agent-bubble)}
+.gps-row:not([hidden]){display:flex; gap:6px; flex-wrap:wrap; padding:0 18px 12px}
+.composer{
+  display:flex; gap:8px; padding:12px; border-top:1px solid var(--line);
+  padding-bottom:max(12px, env(safe-area-inset-bottom,0px));
+}
+.composer input{
+  flex:1; min-width:0; border:1px solid var(--line); border-radius:11px; padding:11px 13px;
+  font:inherit; font-size:14px; background:var(--bg); color:var(--ink);
+}
+.composer input:focus{outline:2px solid var(--accent); outline-offset:-1px}
+.sidebar-toggle{display:none}
+.login-gate{
+  position:absolute; inset:0; background:rgba(20,16,8,.6);
+  align-items:center; justify-content:center; z-index:5; padding:20px;
+}
+.login-gate:not([hidden]){display:flex}
+.login-card{
+  background:var(--panel); border:1px solid var(--line); border-radius:14px;
+  padding:20px; width:100%; max-width:280px; display:flex; flex-direction:column; gap:10px;
+}
+.login-card h3{margin:0; font-family:var(--font-display); font-size:16px}
+.login-hint{margin:0; font-size:12px; color:var(--muted)}
+.login-card input{
+  border:1px solid var(--line); border-radius:9px; padding:9px 11px; font:inherit;
+  font-size:14px; background:var(--bg); color:var(--ink);
+}
+.login-error{margin:0; font-size:12px; color:var(--warn)}
+@media (max-width: 760px){
+  #app{padding-block:0; gap:0}
+  .sidebar{
+    position:fixed; inset:0; z-index:20; width:auto; border-radius:0; border:none;
+    transform:translateX(-100%); transition:transform .2s ease;
+  }
+  .sidebar.open{transform:translateX(0)}
+  .main{border-radius:0; border:none}
+  .sidebar-toggle{display:inline-flex}
+  .msg{max-width:88%}
+}
+</style>
+</head>
+<body>
+
+<div id="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <h1>SetuHaul</h1>
+      <p>Driver console &mdash; demo</p>
+      <a href="index.html">&larr; back to overview</a>
+    </div>
+    <div class="thread-list" id="threadList">
+      <div class="msg system">Loading threads&hellip;</div>
+    </div>
+    <div class="sidebar-foot">
+      <button class="btn" id="resetBtn" style="flex:1">Reset demo</button>
+      <a class="btn" href="coordinator.html" title="Open the coordinator console">Coordinator &rarr;</a>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="chat-head">
+      <div class="who">
+        <button class="btn sidebar-toggle" id="menuBtn" aria-label="Threads">&#9776;</button>
+      </div>
+      <div class="who" id="chatTitle" style="flex:1; min-width:120px">
+        <b>Select a thread</b>
+        <span>&nbsp;</span>
+      </div>
+      <div class="clock-box">
+        <span id="clockReadout">clock &mdash;</span>
+        <button class="btn" id="advanceBtn" title="Advance the simulated clock 15 minutes">+15m</button>
+      </div>
+    </div>
+    <div class="messages" id="messages">
+      <div class="empty-state">
+        <b>Pick a driver thread</b>
+        Choose one on the left, then write in Hindi, Hinglish or English &mdash; the agent replies the same way.
+      </div>
+    </div>
+    <div class="gps-row" id="gpsRow" hidden>
+      <button class="btn" id="gpsFarBtn">&#128205; Simulate: still far away</button>
+      <button class="btn" id="gpsNearBtn">&#128205; Simulate: arrived at facility</button>
+    </div>
+    <div class="chips" id="chips" hidden>
+      <button class="chip" data-text="1 baje ke baad kaunsa slot mil sakta hai agar main 12:45 tak pahunch jaun?">ask for options</button>
+      <button class="chip" data-text="Mujhe ek ghanta ki der ho gayi hai.">report a delay</button>
+      <button class="chip" data-text="pehla wala le lo">book the first option</button>
+      <button class="chip" data-text="kya status hai mera slot ka?">check status</button>
+    </div>
+    <form class="composer" id="composer">
+      <input id="input" type="text" placeholder="Likhiye... (Hindi, Hinglish ya English)" autocomplete="off" disabled>
+      <button class="btn primary" type="submit" id="sendBtn" disabled>Send</button>
+    </form>
+
+    <div class="login-gate" id="loginGate" hidden>
+      <div class="login-card">
+        <h3 id="loginTitle">Driver login</h3>
+        <p class="login-hint">Demo PIN for every driver: <b>1234</b></p>
+        <input id="loginDriverId" type="text" placeholder="Driver ID" readonly>
+        <input id="loginPin" type="password" placeholder="PIN" inputmode="numeric" maxlength="8">
+        <button class="btn primary" id="loginBtn">Log in</button>
+        <p class="login-error" id="loginError" hidden></p>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="shared.js"></script>
+<script>
+(function(){
+  var api = window.SetuHaul;
+
+  // Jaipur Distribution Centre (FAC-JAI-01), and a point far enough away
+  // (Delhi) that the GPS-proximity check never treats it as "arrived" --
+  // used only by the two simulate buttons, since this demo has no real
+  // phone/device to read an actual location from.
+  var NEAR_FACILITY_COORDS = { lat: 26.9130, lon: 75.7880 };
+  var FAR_FROM_FACILITY_COORDS = { lat: 28.6139, lon: 77.2090 };
+
+  var store = api.readStore();
+  var state = {
+    threads: [],
+    activeThread: null,
+    histories: store.driverHistories || {},
+    clockTs: null,
+    busy: false,
+    authenticatedDrivers: store.authenticatedDrivers || {},
+  };
+
+  function saveLocal(){
+    api.writeStore({ driverHistories: state.histories, authenticatedDrivers: state.authenticatedDrivers });
+  }
+
+  function renderClock(){
+    document.getElementById("clockReadout").textContent = api.formatClock(state.clockTs);
+  }
+
+  function renderThreadList(){
+    var list = document.getElementById("threadList");
+    list.innerHTML = "";
+    if (!state.threads.length){
+      list.appendChild(api.el("div", "msg system", "No threads found."));
+      return;
+    }
+    state.threads.forEach(function(t){
+      var btn = api.el("button", "thread-item" + (t.thread_id === state.activeThread ? " active" : ""));
+      var tid = api.el("div", "tid", t.thread_id + (t.customer_name ? " · " + t.customer_name : ""));
+      var meta = api.el("div", "meta");
+      meta.appendChild(api.el("span", "pill", t.driver_id));
+      if (t.shipment_id) meta.appendChild(api.el("span", "pill", t.shipment_id));
+      meta.appendChild(api.el("span", "pill", t.thread_status));
+      btn.appendChild(tid);
+      btn.appendChild(meta);
+      btn.addEventListener("click", function(){ selectThread(t.thread_id); });
+      list.appendChild(btn);
+    });
+  }
+
+  function renderMessages(){
+    var box = document.getElementById("messages");
+    box.innerHTML = "";
+    var hist = state.histories[state.activeThread] || [];
+    if (!hist.length){
+      var empty = api.el("div", "empty-state");
+      empty.appendChild(api.el("b", null, "Say hello"));
+      empty.appendChild(document.createTextNode(
+        "Report a delay, ask for slots, or check status — try a chip below, or type your own."
+      ));
+      box.appendChild(empty);
+      return;
+    }
+    hist.forEach(function(m){
+      box.appendChild(api.el("div", "msg " + m.who, m.text));
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function selectThread(threadId){
+    state.activeThread = threadId;
+    var t = state.threads.find(function(x){ return x.thread_id === threadId; });
+    var title = document.getElementById("chatTitle");
+    title.innerHTML = "";
+    title.appendChild(api.el("b", null, threadId));
+    title.appendChild(api.el("span", null, t ? (t.driver_id + " · " + (t.shipment_id || "no shipment yet")) : ""));
+    document.getElementById("input").disabled = false;
+    document.getElementById("sendBtn").disabled = false;
+    document.getElementById("chips").hidden = false;
+    document.getElementById("gpsRow").hidden = false;
+    document.getElementById("sidebar").classList.remove("open");
+    renderThreadList();
+    renderMessages();
+    showLoginGateIfNeeded(t);
+  }
+
+  function showLoginGateIfNeeded(thread){
+    var gate = document.getElementById("loginGate");
+    if (!thread || state.authenticatedDrivers[thread.driver_id]){
+      gate.hidden = true;
+      return;
+    }
+    document.getElementById("loginDriverId").value = thread.driver_id;
+    document.getElementById("loginPin").value = "";
+    document.getElementById("loginError").hidden = true;
+    gate.hidden = false;
+  }
+
+  document.getElementById("loginBtn").addEventListener("click", async function(){
+    var driverId = document.getElementById("loginDriverId").value;
+    var pin = document.getElementById("loginPin").value;
+    var errBox = document.getElementById("loginError");
+    errBox.hidden = true;
+    if (!pin){ errBox.textContent = "Enter the PIN."; errBox.hidden = false; return; }
+    try{
+      var data = await api.callApi({ action: "login", driver_id: driverId, pin: pin });
+      if (data.authenticated){
+        state.authenticatedDrivers[driverId] = true;
+        document.getElementById("loginGate").hidden = true;
+        saveLocal();
+      } else {
+        errBox.textContent = "Wrong PIN for " + driverId + ".";
+        errBox.hidden = false;
+      }
+    }catch(e){
+      errBox.textContent = "Login failed: " + e.message;
+      errBox.hidden = false;
+    }
+  });
+
+  async function sendGpsPing(coords){
+    if (!state.activeThread || state.busy) return;
+    state.busy = true;
+    try{
+      var data = await api.callApi({
+        action: "gps_ping", thread_id: state.activeThread, entity_type: "DRIVER",
+        lat: coords.lat, lon: coords.lon,
+      });
+      appendMessage("system", "Location sent (" + coords.lat.toFixed(3) + ", " + coords.lon.toFixed(3) + ")");
+      if (data.reply) appendMessage("agent", data.reply);
+      renderClock();
+    }catch(e){
+      appendMessage("error", "Location didn't go through: " + e.message);
+    }finally{
+      state.busy = false;
+    }
+  }
+  document.getElementById("gpsFarBtn").addEventListener("click", function(){ sendGpsPing(FAR_FROM_FACILITY_COORDS); });
+  document.getElementById("gpsNearBtn").addEventListener("click", function(){ sendGpsPing(NEAR_FACILITY_COORDS); });
+
+  function appendMessage(who, text){
+    if (!state.histories[state.activeThread]) state.histories[state.activeThread] = [];
+    state.histories[state.activeThread].push({ who: who, text: text });
+    renderMessages();
+    saveLocal();
+  }
+
+  async function init(){
+    try{
+      var data = await api.callApi({ action: "help" });
+      state.threads = data.threads || [];
+      renderClock();
+      renderThreadList();
+    }catch(e){
+      document.getElementById("threadList").innerHTML = "";
+      document.getElementById("threadList").appendChild(api.el("div", "msg error", "Couldn't load threads: " + e.message));
+    }
+  }
+
+  async function sendMessage(text){
+    if (!state.activeThread || state.busy || !text.trim()) return;
+    state.busy = true;
+    document.getElementById("sendBtn").disabled = true;
+    appendMessage("driver", text);
+    var typing = api.el("div", "msg agent", "…");
+    document.getElementById("messages").appendChild(typing);
+    document.getElementById("messages").scrollTop = 1e9;
+    try{
+      var data = await api.callApi({ thread_id: state.activeThread, message: text });
+      typing.remove();
+      appendMessage("agent", data.reply || "(no reply)");
+      renderClock();
+    }catch(e){
+      typing.remove();
+      // The server re-checks login on every call (the client-side gate is
+      // only a convenience mirror) -- if its own session ever forgot this
+      // driver (e.g. a cold start), re-show the login gate instead of just
+      // leaving a dead-end error bubble.
+      if (/must log in first/i.test(e.message)){
+        var t = state.threads.find(function(x){ return x.thread_id === state.activeThread; });
+        delete state.authenticatedDrivers[t ? t.driver_id : ""];
+        showLoginGateIfNeeded(t);
+      }
+      appendMessage("error", "Message didn't go through: " + e.message);
+    }finally{
+      state.busy = false;
+      document.getElementById("sendBtn").disabled = false;
+    }
+  }
+
+  document.getElementById("composer").addEventListener("submit", function(ev){
+    ev.preventDefault();
+    var input = document.getElementById("input");
+    var text = input.value;
+    input.value = "";
+    sendMessage(text);
+  });
+
+  document.getElementById("chips").addEventListener("click", function(ev){
+    var btn = ev.target.closest(".chip");
+    if (!btn) return;
+    document.getElementById("input").value = btn.dataset.text;
+    document.getElementById("input").focus();
+  });
+
+  document.getElementById("menuBtn").addEventListener("click", function(){
+    document.getElementById("sidebar").classList.toggle("open");
+  });
+
+  document.getElementById("advanceBtn").addEventListener("click", async function(){
+    try{
+      await api.callApi({ action: "help", advance_minutes: 15 });
+      renderClock();
+      if (state.activeThread){
+        appendMessage("system", "Clock advanced 15 minutes -> " + state.clockTs.slice(11,16));
+      }
+    }catch(e){
+      if (state.activeThread) appendMessage("error", "Couldn't advance the clock: " + e.message);
+    }
+  });
+
+  document.getElementById("resetBtn").addEventListener("click", async function(){
+    api.resetSession();
+    state.histories = {};
+    state.activeThread = null;
+    state.clockTs = null;
+    state.authenticatedDrivers = {};
+    document.getElementById("chatTitle").innerHTML = "<b>Select a thread</b><span>&nbsp;</span>";
+    document.getElementById("input").disabled = true;
+    document.getElementById("sendBtn").disabled = true;
+    document.getElementById("chips").hidden = true;
+    document.getElementById("gpsRow").hidden = true;
+    document.getElementById("loginGate").hidden = true;
+    document.getElementById("messages").innerHTML =
+      '<div class="empty-state"><b>Pick a driver thread</b>Choose one on the left, then write in Hindi, Hinglish or English.</div>';
+    init();
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>
