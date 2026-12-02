@@ -216,7 +216,13 @@ def _classify_baje_matches(low: str, pm: ParsedMessage, pm_context: bool,
 
 
 def parse_driver_message(text: str, current_hour: Optional[int] = None) -> ParsedMessage:
-    """current_hour: the conversation's current simulated hour-of-day (0-23),
+    """Pure function, no side effects: reads one driver message and returns
+    a ParsedMessage back to its only caller, conversation.py. This module
+    never calls onward into tools.py or llm_fallback.py itself -- it is
+    conversation.py's Conversation._route_parsed_message that reads the
+    returned fields and decides which business tool or fallback to invoke.
+
+    current_hour: the conversation's current simulated hour-of-day (0-23),
     used only to resolve a bare Hindi hour with no am/pm marker (see
     _to_24h). Optional -- omitting it just disables that one heuristic."""
     t = text.strip()
