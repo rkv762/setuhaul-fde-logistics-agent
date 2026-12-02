@@ -401,6 +401,20 @@ class Conversation:
         return self._offer_options_for_eta(state, after_ts)
 
     def _offer_options_for_eta(self, state: ThreadState, after_ts: str) -> str:
+        # Check the facility's own hours/holiday calendar BEFORE searching for
+        # a slot. Without this, a time outside operating hours (or a holiday)
+        # silently falls through to the next open slot and the reply says
+        # "haan available hai" against a time the driver never asked for --
+        # the driver should be told plainly that the dock is closed at the
+        # time they asked about, with the real next option offered alongside.
+        snap = tools.get_shipment_snapshot(self.conn, state.shipment_id)
+        facility = snap["facility"]
+        closure = tools.facility_closure_at(self.conn, facility, after_ts)
+        closed_lead = ""
+        if closure:
+            closed_lead = self._closure_lead(facility, closure, after_ts) + " "
+            after_ts = tools.next_open_search_ts(self.conn, facility, after_ts)
+
         latest = self._hhmm_to_ts(state.latest_acceptable_hhmm) if state.latest_acceptable_hhmm else None
         opts = tools.find_feasible_slots(
             self.conn, self.clock, shipment_id=state.shipment_id, after_ts=after_ts,
@@ -414,7 +428,8 @@ class Conversation:
                 summary=f"No compatible, open slot found at or after {after_ts}.",
                 recommended_action="A coordinator must manually source capacity or renegotiate the window.",
             )
-            reply = (f"Koi slot nahi mil raha -- {after_ts[11:16]} baje ke baad har compatible dock ya toh "
+            reply = (closed_lead +
+                     f"Koi slot nahi mil raha -- {after_ts[11:16]} baje ke baad har compatible dock ya toh "
                      f"book hai, band hai, ya working hours ke bahar hai. Maine yeh operations ko bata diya hai "
                      f"(case {record.exception_id}); woh aapse seedha baat karenge.")
             self._log_message(state.thread_id, "AGENT", reply)
@@ -425,10 +440,24 @@ class Conversation:
             flag = " (manager approval chahiye)" if o.requires_manual_approval else ""
             lines.append(f"{i}) Dock {o.dock_code} ({o.dock_type.title()}) -- "
                           f"{o.slot_start_ts[11:16]} se {o.slot_end_ts[11:16]} tak{flag}")
-        reply = ("Haan, available hai (abhi book nahi hua -- agar inme se book karna chahte hain "
-                 "to bataiye kaunsa, main hold kar dunga):\n" + "\n".join(lines))
+        lead = ("Agla available slot (abhi book nahi hua -- agar inme se book karna chahte hain "
+                "to bataiye kaunsa, main hold kar dunga):\n" if closed_lead else
+                "Haan, available hai (abhi book nahi hua -- agar inme se book karna chahte hain "
+                "to bataiye kaunsa, main hold kar dunga):\n")
+        reply = closed_lead + lead + "\n".join(lines)
         self._log_message(state.thread_id, "AGENT", reply)
         return reply
+
+    def _closure_lead(self, facility: dict, closure: "tools.FacilityClosure", requested_ts: str) -> str:
+        requested_hhmm = requested_ts[11:16]
+        name = facility["facility_name"]
+        if closure.kind == "HOLIDAY":
+            return f"Nahi, aaj {name} band hai -- {closure.detail}. Koi slot available nahi hai aaj ke liye."
+        if closure.kind == "BEFORE_HOURS":
+            return (f"Nahi, {name} subah {closure.detail} baje khulta hai -- "
+                    f"{requested_hhmm} baje dock band hai, koi slot available nahi.")
+        return (f"Nahi, {name} raat {closure.detail} baje band ho jata hai -- "
+                f"{requested_hhmm} baje dock band hai, koi slot available nahi.")
 
     def _handle_selection(self, state: ThreadState, parsed: ParsedMessage) -> str:
         chosen = None

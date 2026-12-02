@@ -11,6 +11,12 @@ tables of our own, for state the supplied schema has no room for:
 - agent_audit_log: an append-only trail of every decision the agent made
   (hold, confirm, release, escalate) with the reason, so an escalation can
   hand a human a complete record instead of a guess.
+- facility_holidays: full-day closures (national/regional holidays, planned
+  maintenance) by facility and date. `facility_rules` already exists in the
+  supplied schema for standing operational rules (grace periods, dock
+  requirements), but it has no notion of "closed on this specific date" --
+  that is calendar data, not a rule, so it gets its own small table rather
+  than overloading facility_rules with date-shaped rule_value strings.
 """
 
 from __future__ import annotations
@@ -90,6 +96,16 @@ def _ensure_app_tables(conn: sqlite3.Connection) -> None:
             facility_id TEXT PRIMARY KEY REFERENCES facilities(facility_id),
             lat REAL NOT NULL,
             lon REAL NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS facility_holidays (
+            facility_id TEXT NOT NULL REFERENCES facilities(facility_id),
+            holiday_date TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            PRIMARY KEY (facility_id, holiday_date)
         );
         """
     )

@@ -228,6 +228,47 @@ def main() -> None:
             "or hold_slot is hard-coded to one facility; every query is parameterised by the "
             "shipment's own destination_facility_id.")
 
+    # ---------------------------------------------------------------
+    tx.heading("Facility hours and holidays -- a closed-time request is answered honestly "
+               "(THR014 / SHP1021 / DRV006, FAC-GGN-01)")
+    tx.note("Gurgaon's own facilities row gives it open_time 07:00 -- any request at or before that "
+            "is before the dock even opens. Set the clock to early morning so the driver's own "
+            "bare Hindi time ('6 baje') is read as 06:00, not mis-shifted to the evening.")
+    clock.set("2026-08-04T05:45:00+05:30")
+    conn.execute(
+        "INSERT INTO chat_threads (thread_id, driver_id, shipment_id, opened_at, thread_status, thread_intent) "
+        "VALUES ('THR014', 'DRV006', 'SHP1021', ?, 'OPEN', 'REPORT_DELAY')",
+        (clock.now_ts(),),
+    )
+    msg = "Gurgaon warehouse ke paas hoon, 6 baje tak pahunch jaunga."
+    tx.say("Driver (DRV006, SHP1021)", msg)
+    reply = convo.handle_driver_message("THR014", msg)
+    tx.say("Agent", reply)
+    tx.note("Before this fix, the agent would silently search forward from 06:00, find whatever slot "
+            "came next, and still open with 'Haan, available hai' as if 06:00 itself were open. Now it "
+            "leads with the fact that Gurgaon's dock is closed at 06:00 (open_time 07:00) before "
+            "offering the real next slot, instead of a confident-sounding wrong answer.")
+
+    tx.heading("Facility holidays -- the whole day is closed, not just a bad hour "
+               "(THR015 / SHP1017 / DRV001, FAC-JAI-01)")
+    tx.note("facility_holidays is a new, additive app table (same pattern as agent_holds / driver_auth "
+            "in db.py) seeded with a demo national holiday for both facilities: 2026-08-15.")
+    clock.set("2026-08-15T07:30:00+05:30")
+    conn.execute(
+        "INSERT INTO chat_threads (thread_id, driver_id, shipment_id, opened_at, thread_status, thread_intent) "
+        "VALUES ('THR015', 'DRV001', 'SHP1017', ?, 'OPEN', 'REPORT_DELAY')",
+        (clock.now_ts(),),
+    )
+    msg = "9 baje tak pahunch jaunga."
+    tx.say("Driver (DRV001, SHP1017)", msg)
+    reply = convo.handle_driver_message("THR015", msg)
+    tx.say("Agent", reply)
+    tx.note("09:00 is well inside Jaipur's normal 06:00-22:00 window -- the only reason this is refused "
+            "is the holiday calendar, checked before the daily hours at all. The scenario dataset is a "
+            "single-day (2026-08-04) snapshot, so there is no real slot data on 2026-08-16 either; the "
+            "agent correctly reports no slot found rather than fabricating one, which is the same honest "
+            "failure mode as any other NO_FEASIBLE_SLOT case (decision #10), not a new special case.")
+
     conn.close()
     tx.save(TRANSCRIPT_PATH)
     print(f"\nTranscript saved to {TRANSCRIPT_PATH}")

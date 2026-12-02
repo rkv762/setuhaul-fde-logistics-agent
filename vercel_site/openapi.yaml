@@ -1,0 +1,270 @@
+openapi: 3.0.3
+info:
+  title: SetuHaul Logistics -- Driver Exception Agent API
+  version: "1.0.0"
+  description: |
+    The one public endpoint behind the SetuHaul demo: a Lambda Function URL
+    front door (`deploy_front_door/lambda_function.py`) in front of an
+    Amazon Bedrock AgentCore Runtime, which runs the conversational
+    exception-handling agent (`agentcore_app.py` -> `src/setuhaul/conversation.py`).
+
+    There is exactly one route (`POST /`). Which operation runs is decided
+    by the `action` field in the JSON body -- `message` (the default, when
+    `action` is omitted and `thread_id` + `message` are present) is the
+    driver chat turn; everything else is an explicit coordinator or
+    utility action. This file documents all of them as one endpoint with
+    several request-body shapes, since that is what the Lambda actually
+    implements -- it is not a REST resource API with one path per noun.
+
+    **Session model.** Every response carries a `session_id`. Send it back
+    on your next call to continue the same conversation; omit it (or send
+    an invalid one) to start a fresh session -- each session gets its own
+    throwaway copy of the snapshot database, so two sessions never see each
+    other's bookings (see `docs/04_deployment.md`, "Why per-session").
+
+    **Auth.** Every request needs the `X-Api-Key` header. This gates the
+    demo endpoint itself (distinct from driver login below) -- see
+    "Try it out" and click **Authorize** to set it once for this page.
+
+    **Driver login.** `message` and `gps_ping` are refused with a 401-style
+    JSON error until that thread's driver has called `login` at least once
+    in the current session, with the demo PIN `1234` (seeded for every
+    driver in `drivers`; see `src/setuhaul/tools.py`).
+  contact:
+    name: Source code
+    url: https://github.com/rkv762/setuhaul-fde-logistics-agent
+servers:
+  - url: https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2.on.aws
+    description: Live public demo (Lambda Function URL)
+
+security:
+  - ApiKeyAuth: []
+
+paths:
+  /:
+    post:
+      summary: Single entrypoint -- the action taken depends on the request body
+      description: >
+        Pick one of the request-body examples below (top-right dropdown in
+        "Try it out") and send it. All of them POST to this same path.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/HelpRequest'
+                - $ref: '#/components/schemas/SendMessageRequest'
+                - $ref: '#/components/schemas/LoginRequest'
+                - $ref: '#/components/schemas/GpsPingRequest'
+                - $ref: '#/components/schemas/GetGpsRequest'
+                - $ref: '#/components/schemas/CoordinatorQueueRequest'
+                - $ref: '#/components/schemas/ApproveAppointmentRequest'
+                - $ref: '#/components/schemas/RejectAppointmentRequest'
+                - $ref: '#/components/schemas/DebugLlmFallbackRequest'
+            examples:
+              list_demo_threads:
+                summary: "Utility -- list demo threads"
+                value: { "action": "help" }
+              driver_login:
+                summary: "Driver -- log in (PIN 1234 for every seeded driver)"
+                value: { "action": "login", "driver_id": "DRV006", "pin": "1234" }
+              driver_message:
+                summary: "Driver -- send a chat message (default action)"
+                value: { "thread_id": "THR011", "message": "1 baje ke baad kaunsa slot mil sakta hai?" }
+              driver_message_continue_session:
+                summary: "Driver -- continue the same session"
+                value: { "thread_id": "THR011", "message": "Thik hai, le lo.", "session_id": "<session_id from a previous response>" }
+              driver_gps_ping:
+                summary: "Driver -- simulate a GPS reading"
+                value: { "action": "gps_ping", "thread_id": "THR011", "entity_type": "DRIVER", "lat": 26.9124, "lon": 75.7873 }
+              coordinator_get_gps:
+                summary: "Coordinator -- read a driver/truck's last known location"
+                value: { "action": "get_gps", "entity_type": "DRIVER", "entity_id": "DRV006" }
+              coordinator_queue:
+                summary: "Coordinator -- open escalations, pending approvals, audit log"
+                value: { "action": "coordinator_queue", "session_id": "<session_id to inspect>" }
+              coordinator_approve:
+                summary: "Coordinator -- approve a held appointment"
+                value: { "action": "approve_appointment", "appointment_id": "APT-XXXXXXXXXX", "session_id": "<session_id>" }
+              coordinator_reject:
+                summary: "Coordinator -- reject a held appointment"
+                value: { "action": "reject_appointment", "appointment_id": "APT-XXXXXXXXXX", "reason": "Dock needed for a higher-priority load.", "session_id": "<session_id>" }
+              debug_llm_fallback:
+                summary: "Utility -- test the LLM-only-as-fallback path directly"
+                value: { "action": "debug_llm_fallback", "message": "Boss yahan situation thoda tricky hai, main nahi keh sakta kab tak free hounga" }
+      responses:
+        '200':
+          description: >
+            Always 200 from this Lambda, even for an agent-level error --
+            check the `error` field in the body. `session_id` is always
+            present; persist it and send it back on your next call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Body was not valid JSON.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '401':
+          description: Missing or invalid X-Api-Key header.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '502':
+          description: The call to the AgentCore Runtime itself failed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+      description: The shared demo key (`DEMO_API_KEY` on the Lambda). Not the driver PIN.
+
+  schemas:
+    SessionIdField:
+      type: string
+      description: >
+        Omit on your first call to start a fresh session. On every later
+        call in the same conversation, send back the `session_id` the
+        previous response gave you.
+
+    HelpRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [help, list_threads] }
+        session_id: { $ref: '#/components/schemas/SessionIdField' }
+
+    SendMessageRequest:
+      type: object
+      description: >
+        The default action -- omit `action` entirely when sending a driver
+        message. Needs that thread's driver to have called `login` first
+        in this session.
+      required: [thread_id, message]
+      properties:
+        thread_id:
+          type: string
+          description: A seeded demo thread id (see the `help` response), e.g. "THR011".
+        message:
+          type: string
+          description: Hindi, Hinglish or English free text -- see src/setuhaul/nlu.py.
+        session_id: { $ref: '#/components/schemas/SessionIdField' }
+        reset:
+          type: boolean
+          description: Start this session over from the original snapshot database.
+        clock_ts:
+          type: string
+          description: >
+            Jump the simulated clock to this ISO timestamp. The whole seeded
+            dataset is anchored to 2026-08-04, so most demo flows only make
+            sense on that date.
+          example: "2026-08-04T11:00:00+05:30"
+        advance_minutes:
+          type: integer
+          description: Advance the simulated clock by this many minutes.
+
+    LoginRequest:
+      type: object
+      description: Required once per session before `message` or `gps_ping` is accepted for that driver's threads.
+      required: [action, driver_id, pin]
+      properties:
+        action: { type: string, enum: [login] }
+        driver_id: { type: string, example: "DRV006" }
+        pin: { type: string, description: "Demo PIN for every seeded driver.", example: "1234" }
+        session_id: { $ref: '#/components/schemas/SessionIdField' }
+
+    GpsPingRequest:
+      type: object
+      description: >
+        A simulated reading from the driver's phone or the truck's
+        telematics unit. The first reading inside the destination
+        facility's radius is treated exactly like the driver typing
+        "I've arrived".
+      required: [action, thread_id, entity_type, lat, lon]
+      properties:
+        action: { type: string, enum: [gps_ping] }
+        thread_id: { type: string }
+        entity_type: { type: string, enum: [DRIVER, TRUCK] }
+        lat: { type: number, format: double }
+        lon: { type: number, format: double }
+        session_id: { $ref: '#/components/schemas/SessionIdField' }
+
+    GetGpsRequest:
+      type: object
+      description: Coordinator read -- no driver login required.
+      required: [action, entity_type, entity_id]
+      properties:
+        action: { type: string, enum: [get_gps] }
+        entity_type: { type: string, enum: [DRIVER, TRUCK] }
+        entity_id: { type: string }
+        session_id: { $ref: '#/components/schemas/SessionIdField' }
+
+    CoordinatorQueueRequest:
+      type: object
+      description: >
+        Open escalations, appointments held pending manual approval, and
+        the agent's own audit log -- all for the one session named.
+      required: [action]
+      properties:
+        action: { type: string, enum: [coordinator_queue] }
+        session_id: { $ref: '#/components/schemas/SessionIdField' }
+
+    ApproveAppointmentRequest:
+      type: object
+      required: [action, appointment_id]
+      properties:
+        action: { type: string, enum: [approve_appointment] }
+        appointment_id: { type: string, example: "APT-E288461567" }
+        session_id: { $ref: '#/components/schemas/SessionIdField' }
+
+    RejectAppointmentRequest:
+      type: object
+      required: [action, appointment_id]
+      properties:
+        action: { type: string, enum: [reject_appointment] }
+        appointment_id: { type: string }
+        reason: { type: string }
+        session_id: { $ref: '#/components/schemas/SessionIdField' }
+
+    DebugLlmFallbackRequest:
+      type: object
+      description: >
+        Calls the LLM-only-as-fallback path (src/setuhaul/llm_fallback.py)
+        directly, bypassing the rule-based parser, so it can be checked in
+        isolation. Not part of the normal conversation flow.
+      required: [action]
+      properties:
+        action: { type: string, enum: [debug_llm_fallback] }
+        message: { type: string }
+        session_id: { $ref: '#/components/schemas/SessionIdField' }
+
+    GenericResponse:
+      type: object
+      description: >
+        Every action responds with `session_id` plus action-specific
+        fields -- a chat turn returns `reply`/`thread_id`/`clock_ts`,
+        `coordinator_queue` returns `escalations`/`pending_approvals`/`audit_log`,
+        and so on (see the request examples above, each paired with what
+        that action's handler in agentcore_app.py returns).
+      properties:
+        session_id: { type: string }
+        reply: { type: string, description: "Present on a chat/gps_ping turn -- the agent's Hinglish reply." }
+        thread_id: { type: string }
+        clock_ts: { type: string }
+        error: { type: string, description: "Present instead of a normal result when the action failed." }
+        warning: { type: string, description: "Present if a session_id you sent was invalid and a new one was started." }
+
+    ErrorResponse:
+      type: object
+      properties:
+        error: { type: string }

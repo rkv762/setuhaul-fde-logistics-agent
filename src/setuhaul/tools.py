@@ -145,6 +145,62 @@ def _dock_compatible(required_dock_type: str, temp_required: bool, load_weight_k
     return required_dock_type == dock_type
 
 
+@dataclass
+class FacilityClosure:
+    """Why a facility is not accepting trucks at a given moment -- a
+    holiday (whole day) or outside its daily open_time/close_time window.
+    Returned by facility_closure_at so the conversation layer can say so
+    plainly, instead of silently searching forward and offering a
+    different time as if the one asked about were available."""
+    kind: str  # "HOLIDAY" | "BEFORE_HOURS" | "AFTER_HOURS"
+    detail: str  # holiday reason, or the open_time/close_time "HH:MM" string
+
+
+def get_facility_holiday(conn: sqlite3.Connection, facility_id: str, date_str: str) -> Optional[str]:
+    """date_str: 'YYYY-MM-DD'. Returns the holiday's reason, or None if the
+    facility is operating that day."""
+    row = conn.execute(
+        "SELECT reason FROM facility_holidays WHERE facility_id = ? AND holiday_date = ?",
+        (facility_id, date_str),
+    ).fetchone()
+    return row["reason"] if row else None
+
+
+def facility_closure_at(conn: sqlite3.Connection, facility: sqlite3.Row, ts: str) -> Optional[FacilityClosure]:
+    """facility: a row from `facilities` (as returned in
+    get_shipment_snapshot()["facility"]). ts: a full timestamp
+    'YYYY-MM-DDTHH:MM:SS+05:30'. Checked in this order: a full-day holiday
+    first (it overrides the daily hours entirely), then the daily window."""
+    date_str, hhmm = ts[:10], ts[11:16]
+    holiday_reason = get_facility_holiday(conn, facility["facility_id"], date_str)
+    if holiday_reason:
+        return FacilityClosure("HOLIDAY", holiday_reason)
+    if hhmm < facility["open_time"]:
+        return FacilityClosure("BEFORE_HOURS", facility["open_time"])
+    if hhmm >= facility["close_time"]:
+        return FacilityClosure("AFTER_HOURS", facility["close_time"])
+    return None
+
+
+def next_open_search_ts(conn: sqlite3.Connection, facility: sqlite3.Row, ts: str) -> str:
+    """The earliest timestamp at or after `ts` when the facility is
+    actually open -- today's open_time if `ts` was only too early, else the
+    next non-holiday day's open_time. Used to re-anchor a slot search after
+    facility_closure_at found the originally-requested time closed, so the
+    driver is offered a real next option rather than nothing."""
+    from datetime import datetime, timedelta
+    date_str, hhmm = ts[:10], ts[11:16]
+    d = datetime.strptime(date_str, "%Y-%m-%d").date()
+    if hhmm >= facility["close_time"]:
+        d += timedelta(days=1)
+    for _ in range(14):  # bounded: a facility closed 14 days straight is a data error, not a loop bug
+        ds = d.isoformat()
+        if not get_facility_holiday(conn, facility["facility_id"], ds):
+            return f"{ds}T{facility['open_time']}:00+05:30"
+        d += timedelta(days=1)
+    return f"{date_str}T{facility['open_time']}:00+05:30"
+
+
 def find_feasible_slots(
     conn: sqlite3.Connection, clock: SimClock, *, shipment_id: str, after_ts: str,
     latest_acceptable_ts: Optional[str] = None, max_results: int = 3,
@@ -170,9 +226,12 @@ def find_feasible_slots(
         WHERE facility_id = ?
           AND availability_status = 'AVAILABLE'
           AND slot_start_ts >= ?
+          AND substr(slot_start_ts, 1, 10) NOT IN (
+              SELECT holiday_date FROM facility_holidays WHERE facility_id = ?
+          )
         ORDER BY slot_start_ts, dock_code
         """,
-        (shipment["destination_facility_id"], after_ts),
+        (shipment["destination_facility_id"], after_ts, shipment["destination_facility_id"]),
     ).fetchall()
 
     options: list[SlotOption] = []
@@ -184,6 +243,10 @@ def find_feasible_slots(
         ):
             continue
         if latest_acceptable_ts and r["slot_start_ts"] > latest_acceptable_ts:
+            continue
+        # Defensive: every seeded slot already falls inside open_time/close_time,
+        # but a slot starting before open_time should never be offered either.
+        if r["slot_start_ts"][11:16] < facility["open_time"]:
             continue
         # The job must plausibly finish before the facility closes.
         close_dt = SimClock.parse(r["slot_start_ts"][:10] + "T" + facility["close_time"] + ":00+05:30")
@@ -426,7 +489,13 @@ def escalate(
 # takes over" -- the boundary the brief draws; see Boundaries table).
 # --------------------------------------------------------------------------
 
-def list_open_escalations(conn: sqlite3.Connection) -> list[dict]:
+def list_open_escalations(conn: sqlite3.Connection, limit: int = 200) -> list[dict]:
+    # Unlike agent_audit_log, this table's live result set is bounded by how
+    # many escalations are *currently open*, not by total historical volume
+    # -- resolving one removes it. That naturally caps this at real demo
+    # scale, but a hard limit is still cheap insurance against one facility's
+    # bad day (or many facilities at once, in a real deployment) returning
+    # an unbounded page to the coordinator console.
     rows = conn.execute(
         """
         SELECT e.exception_id, e.thread_id, e.driver_id, e.shipment_id, e.reported_at,
@@ -435,15 +504,19 @@ def list_open_escalations(conn: sqlite3.Connection) -> list[dict]:
         LEFT JOIN shipments s ON s.shipment_id = e.shipment_id
         WHERE e.exception_status = 'ESCALATED'
         ORDER BY e.reported_at DESC
-        """
+        LIMIT ?
+        """,
+        (limit,),
     ).fetchall()
     return [dict(r) for r in rows]
 
 
-def list_pending_approvals(conn: sqlite3.Connection, clock: SimClock) -> list[dict]:
+def list_pending_approvals(conn: sqlite3.Connection, clock: SimClock, limit: int = 200) -> list[dict]:
     """Appointments our own conversation layer held but did not auto-confirm,
     because the slot needs a human sign-off (e.g. the facility's last-new-
-    start rule). Anything here is a live hold, not yet a commitment."""
+    start rule). Anything here is a live hold, not yet a commitment. Same
+    bounded-by-"currently pending" reasoning as list_open_escalations, with
+    the same defensive limit."""
     expire_stale_holds(conn, clock)
     rows = conn.execute(
         """
@@ -457,7 +530,9 @@ def list_pending_approvals(conn: sqlite3.Connection, clock: SimClock) -> list[di
         LEFT JOIN agent_holds h ON h.appointment_id = a.appointment_id
         WHERE a.appointment_status = 'PENDING_CONFIRMATION' AND a.booking_source = 'DRIVER_CHAT'
         ORDER BY a.booked_at
-        """
+        LIMIT ?
+        """,
+        (limit,),
     ).fetchall()
     return [dict(r) for r in rows]
 

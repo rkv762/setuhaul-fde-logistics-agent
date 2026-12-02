@@ -32,7 +32,7 @@
 
 **Driver (DRV015):** Shaam ko traffic mein phas gaya. 6:30 baje tak pahunch jaunga. Kya reefer aaj raat unload ho sakta hai?
 
-**Agent:** Koi slot nahi mil raha -- 18:30 baje ke baad har compatible dock ya toh book hai, band hai, ya working hours ke bahar hai. Maine yeh operations ko bata diya hai (case EXC-1A20FC7C1A); woh aapse seedha baat karenge.
+**Agent:** Koi slot nahi mil raha -- 18:30 baje ke baad har compatible dock ya toh book hai, band hai, ya working hours ke bahar hai. Maine yeh operations ko bata diya hai (case EXC-FEB0CDE698); woh aapse seedha baat karenge.
 
 > Only dock D5 is REEFER-compatible, and D5 is under planned maintenance 18:00-22:00. No feasible slot exists, so the agent escalates instead of inventing one (decision #10).
 
@@ -57,7 +57,7 @@
 
 **Driver A (DRV006):** Thik hai, le lo.
 
-**Agent -> A:** Book ho gaya. Dock D2, 12:00 se 13:00 tak. Appointment reference APT-6AFE4BA34F.
+**Agent -> A:** Book ho gaya. Dock D2, 12:00 se 13:00 tak. Appointment reference APT-27B58B8959.
 
 **Driver B (DRV012):** Thik hai, le lo.
 
@@ -192,10 +192,35 @@
 
 **Driver (DRV006):** Thik hai, le lo.
 
-**Agent:** Book ho gaya. Dock D1, 15:00 se 16:00 tak. Appointment reference APT-F772D276CD.
+**Agent:** Book ho gaya. Dock D1, 15:00 se 16:00 tak. Appointment reference APT-BDAE11F821.
 
 >   SHP1006 -> FAC-JAI-01, booked at DOCK-JAI-D2
 
 >   SHP1021 -> FAC-GGN-01, booked at DOCK-GGN-D1
 
 > Same driver (DRV006), two active shipments, two different facilities, two independent bookings -- the Jaipur appointment from Level 4 is untouched, and SHP1021 was only ever offered and booked against Gurgaon's own docks and slots. Nothing in find_feasible_slots or hold_slot is hard-coded to one facility; every query is parameterised by the shipment's own destination_facility_id.
+
+
+## Facility hours and holidays -- a closed-time request is answered honestly (THR014 / SHP1021 / DRV006, FAC-GGN-01)
+
+> Gurgaon's own facilities row gives it open_time 07:00 -- any request at or before that is before the dock even opens. Set the clock to early morning so the driver's own bare Hindi time ('6 baje') is read as 06:00, not mis-shifted to the evening.
+
+**Driver (DRV006, SHP1021):** Gurgaon warehouse ke paas hoon, 6 baje tak pahunch jaunga.
+
+**Agent:** Nahi, SetuHaul Gurugram Cross-Dock subah 07:00 baje khulta hai -- 06:00 baje dock band hai, koi slot available nahi. Agla available slot (abhi book nahi hua -- agar inme se book karna chahte hain to bataiye kaunsa, main hold kar dunga):
+1) Dock D1 (Standard) -- 09:00 se 10:00 tak
+2) Dock D2 (Standard) -- 09:00 se 10:00 tak
+3) Dock D1 (Standard) -- 10:00 se 11:00 tak
+
+> Before this fix, the agent would silently search forward from 06:00, find whatever slot came next, and still open with 'Haan, available hai' as if 06:00 itself were open. Now it leads with the fact that Gurgaon's dock is closed at 06:00 (open_time 07:00) before offering the real next slot, instead of a confident-sounding wrong answer.
+
+
+## Facility holidays -- the whole day is closed, not just a bad hour (THR015 / SHP1017 / DRV001, FAC-JAI-01)
+
+> facility_holidays is a new, additive app table (same pattern as agent_holds / driver_auth in db.py) seeded with a demo national holiday for both facilities: 2026-08-15.
+
+**Driver (DRV001, SHP1017):** 9 baje tak pahunch jaunga.
+
+**Agent:** Nahi, aaj SetuHaul Jaipur Distribution Centre band hai -- Independence Day (national holiday). Koi slot available nahi hai aaj ke liye. Koi slot nahi mil raha -- 06:00 baje ke baad har compatible dock ya toh book hai, band hai, ya working hours ke bahar hai. Maine yeh operations ko bata diya hai (case EXC-640B1A7AB7); woh aapse seedha baat karenge.
+
+> 09:00 is well inside Jaipur's normal 06:00-22:00 window -- the only reason this is refused is the holiday calendar, checked before the daily hours at all. The scenario dataset is a single-day (2026-08-04) snapshot, so there is no real slot data on 2026-08-16 either; the agent correctly reports no slot found rather than fabricating one, which is the same honest failure mode as any other NO_FEASIBLE_SLOT case (decision #10), not a new special case.

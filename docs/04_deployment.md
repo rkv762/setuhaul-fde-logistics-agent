@@ -209,6 +209,76 @@ calls `llm_fallback.try_llm_fallback` directly and returns its raw result
 and the model call in isolation without going through a full
 conversation.
 
+## Scaling beyond this demo: how a much larger database would be handled
+
+This demo's database is a single SQLite file, copied whole per AgentCore
+session (see "Why per-session" above) -- the right choice for a snapshot
+with a handful of trucks and one-and-a-bit facilities, and the wrong one
+for SetuHaul's real fleet (many facilities, thousands of docks, millions of
+appointments/messages a day). What actually changes at that scale, and
+what does not:
+
+**What ports over unchanged.** The concurrency guarantee this project is
+built around -- `ux_active_appointment_per_slot` and
+`ux_current_active_appointment_per_shipment`, the two partial unique
+indexes SetuHaul's own schema defines on `appointments` -- are standard
+ANSI SQL. They mean exactly the same thing on PostgreSQL/Amazon Aurora as
+on SQLite: the database itself refuses a second active booking for the
+same slot, and `tools.hold_slot` already just catches the resulting
+`IntegrityError`-equivalent (`UniqueViolation` on Postgres) the same way.
+No optimistic-locking rewrite, no application-level mutex -- the one piece
+of logic this whole project cares most about needs no change at all.
+
+**What has to change.**
+- *One shared, durable database instead of a per-session file copy.* The
+  per-session SQLite copy only exists because this is a public demo with
+  no real backend budget (see the cost tradeoff above) -- it deliberately
+  gives up a shared, durable store to avoid a VPC + RDS bill. A real
+  deployment drops that tradeoff and points every session at one Amazon
+  RDS/Aurora Postgres instance instead, with the Lambda/AgentCore runtime
+  holding a pooled connection (e.g. RDS Proxy) rather than opening a fresh
+  SQLite file handle per request.
+- *Indexes beyond SQLite's defaults.* SQLite was fast enough here because
+  the whole `appointment_slots` table is a few hundred rows. At real
+  volume, every column this project already filters or joins on in
+  `tools.py` (`facility_id`, `slot_start_ts`, `thread_id`, `shipment_id`,
+  `driver_id`) needs an explicit B-tree index, and the two read-heavy views
+  this project depends on (`v_slot_availability`,
+  `v_inbound_operational_state`) need their underlying joins to be
+  index-covered rather than full-table scans.
+- *Partitioning by facility and date.* `appointment_slots`,
+  `appointments`, and `chat_messages` all grow unboundedly with real
+  operational history. Postgres table partitioning by `facility_id` (a
+  driver's conversation and bookings only ever touch one facility at a
+  time -- see the multi-facility isolation proof in
+  `scenarios/transcript_output.md`) and/or by month keeps each query's
+  working set small and lets old partitions be archived or dropped
+  without touching live traffic.
+- *Pagination on every list that is not already self-bounded.*
+  `tools.list_audit_log` already takes a `limit` and orders by `log_id
+  DESC` -- it was designed from the start for a table that only grows.
+  `tools.list_open_escalations` and `tools.list_pending_approvals` are
+  naturally bounded *today* (their `WHERE` clause only matches work that
+  is still open/pending, so resolving an item removes it from the result,
+  not just appends to history) but at real multi-facility scale even that
+  "currently open" set could be large, so both now also take a defensive
+  `limit` (default 200) for the same reason -- correct today, cheap
+  insurance against tomorrow.
+- *Caching the facilities/docks/facility_rules tables.* These are small
+  and change rarely (a new dock, a new rule), but `find_feasible_slots`
+  reads them on every single availability check. At scale they belong in
+  an in-memory cache (even a simple TTL cache in the Lambda/runtime
+  process) instead of a database round trip every time, the same way a
+  CDN caches anything that is read far more often than it is written.
+
+**What deliberately does not change.** The split that already exists in
+this codebase -- deterministic, auditable business logic in `tools.py`
+against the real system of record, with the language model confined to
+`nlu.py`'s edge-case fallback and never touching a booking decision --
+is exactly as necessary at 10 trucks as at 10,000. Scale changes the
+storage and indexing underneath; it does not change where in this project
+a decision is allowed to be made.
+
 ## Cost
 
 Everything here is pay-per-invocation (Lambda, AgentCore Runtime). There is
