@@ -140,6 +140,16 @@ class Conversation:
         applog.event("nlu_parse", thread_id=thread_id, text=text, source="rule_based",
                      matched=bool(parsed_fields), fields=parsed_fields)
 
+        return self._route_parsed_message(state, parsed, text, thread_id)
+
+    def _route_parsed_message(self, state: ThreadState, parsed: ParsedMessage, text: str,
+                               thread_id: str) -> str:
+        """The other side of nlu.py's return value: everything from here on
+        reads the ParsedMessage handed back by parse_driver_message and
+        decides which business tool (tools.py), the LLM fallback
+        (llm_fallback.py), or which reply template to invoke next. nlu.py
+        itself never makes these calls -- this is the single place that
+        does, right after receiving the parser's output."""
         if state.shipment_id is None:
             reply = self._resolve_shipment(state, parsed)
             if reply:
