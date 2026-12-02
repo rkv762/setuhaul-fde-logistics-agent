@@ -32,7 +32,7 @@
 
 **Driver (DRV015):** Shaam ko traffic mein phas gaya. 6:30 baje tak pahunch jaunga. Kya reefer aaj raat unload ho sakta hai?
 
-**Agent:** Koi slot nahi mil raha -- 18:30 baje ke baad har compatible dock ya toh book hai, band hai, ya working hours ke bahar hai. Maine yeh operations ko bata diya hai (case EXC-57C420C32C); woh aapse seedha baat karenge.
+**Agent:** Koi slot nahi mil raha -- 18:30 baje ke baad har compatible dock ya toh book hai, band hai, ya working hours ke bahar hai. Maine yeh operations ko bata diya hai (case EXC-1A20FC7C1A); woh aapse seedha baat karenge.
 
 > Only dock D5 is REEFER-compatible, and D5 is under planned maintenance 18:00-22:00. No feasible slot exists, so the agent escalates instead of inventing one (decision #10).
 
@@ -57,7 +57,7 @@
 
 **Driver A (DRV006):** Thik hai, le lo.
 
-**Agent -> A:** Book ho gaya. Dock D2, 12:00 se 13:00 tak. Appointment reference APT-9EDFC9E1ED.
+**Agent -> A:** Book ho gaya. Dock D2, 12:00 se 13:00 tak. Appointment reference APT-6AFE4BA34F.
 
 **Driver B (DRV012):** Thik hai, le lo.
 
@@ -175,3 +175,27 @@
 >   naive FCFS:    SHP1015 -> dock D5 18:30-19:30 (waited 0.0 min)
 
 > A simple priority-weighted dispatch rule is used, not a solver, because this facility's scale does not need one and the rule stays explainable to a non-technical operations lead.
+
+
+## Multi-facility isolation -- the second warehouse (THR013 / SHP1021 / DRV006, FAC-GGN-01)
+
+> SHP1021 is DRV006's other active load -- the same driver who booked a Jaipur dock in Level 4 above (THR001 / SHP1006, FAC-JAI-01) also has a shipment headed to the Gurgaon facility. No chat thread existed for it yet in the seed data, so we open one the same way a brand-new driver message would.
+
+**Driver (DRV006, SHP1021):** Gurgaon warehouse tak pahunchne mein 20 minute ki der hogi, 2:20 baje tak pahunch jaunga.
+
+**Agent:** Haan, available hai (abhi book nahi hua -- agar inme se book karna chahte hain to bataiye kaunsa, main hold kar dunga):
+1) Dock D1 (Standard) -- 15:00 se 16:00 tak
+2) Dock D2 (Standard) -- 15:00 se 16:00 tak
+3) Dock D1 (Standard) -- 16:00 se 17:00 tak
+
+> Offered slot SLOT-GGN-086 (dock D1) belongs to facility FAC-GGN-01 -- confirmed by querying appointment_slots directly, not assumed from the dock code alone (both facilities happen to use dock codes D1-D3).
+
+**Driver (DRV006):** Thik hai, le lo.
+
+**Agent:** Book ho gaya. Dock D1, 15:00 se 16:00 tak. Appointment reference APT-F772D276CD.
+
+>   SHP1006 -> FAC-JAI-01, booked at DOCK-JAI-D2
+
+>   SHP1021 -> FAC-GGN-01, booked at DOCK-GGN-D1
+
+> Same driver (DRV006), two active shipments, two different facilities, two independent bookings -- the Jaipur appointment from Level 4 is untouched, and SHP1021 was only ever offered and booked against Gurgaon's own docks and slots. Nothing in find_feasible_slots or hold_slot is hard-coded to one facility; every query is parameterised by the shipment's own destination_facility_id.

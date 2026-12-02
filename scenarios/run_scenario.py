@@ -175,6 +175,59 @@ def main() -> None:
     tx.note("A simple priority-weighted dispatch rule is used, not a solver, because this facility's "
             "scale does not need one and the rule stays explainable to a non-technical operations lead.")
 
+    # ---------------------------------------------------------------
+    tx.heading("Multi-facility isolation -- the second warehouse "
+               "(THR013 / SHP1021 / DRV006, FAC-GGN-01)")
+    tx.note("SHP1021 is DRV006's other active load -- the same driver who booked a Jaipur dock in "
+            "Level 4 above (THR001 / SHP1006, FAC-JAI-01) also has a shipment headed to the Gurgaon "
+            "facility. No chat thread existed for it yet in the seed data, so we open one the same "
+            "way a brand-new driver message would.")
+    clock.set("2026-08-04T13:50:00+05:30")
+    conn.execute(
+        "INSERT INTO chat_threads (thread_id, driver_id, shipment_id, opened_at, thread_status, thread_intent) "
+        "VALUES ('THR013', 'DRV006', 'SHP1021', ?, 'OPEN', 'REPORT_DELAY')",
+        (clock.now_ts(),),
+    )
+    msg = "Gurgaon warehouse tak pahunchne mein 20 minute ki der hogi, 2:20 baje tak pahunch jaunga."
+    tx.say("Driver (DRV006, SHP1021)", msg)
+    reply = convo.handle_driver_message("THR013", msg)
+    tx.say("Agent", reply)
+
+    offered = convo.threads["THR013"].offered_options
+    if offered:
+        slot_facility = conn.execute(
+            "SELECT facility_id FROM appointment_slots WHERE slot_id = ?",
+            (offered[0].slot_id,),
+        ).fetchone()["facility_id"]
+        tx.note(f"Offered slot {offered[0].slot_id} (dock {offered[0].dock_code}) belongs to "
+                f"facility {slot_facility} -- confirmed by querying appointment_slots directly, "
+                f"not assumed from the dock code alone (both facilities happen to use dock codes "
+                f"D1-D3).")
+
+    clock.advance(1)
+    msg2 = "Thik hai, le lo."
+    tx.say("Driver (DRV006)", msg2)
+    reply2 = convo.handle_driver_message("THR013", msg2)
+    tx.say("Agent", reply2)
+
+    check = conn.execute(
+        """
+        SELECT s.shipment_id, s.destination_facility_id, sl.dock_id
+        FROM appointments ap
+        JOIN shipments s ON s.shipment_id = ap.shipment_id
+        JOIN appointment_slots sl ON sl.slot_id = ap.slot_id
+        WHERE ap.shipment_id IN ('SHP1006', 'SHP1021') AND ap.is_current = 1
+        ORDER BY s.shipment_id
+        """
+    ).fetchall()
+    for row in check:
+        tx.note(f"  {row['shipment_id']} -> {row['destination_facility_id']}, booked at {row['dock_id']}")
+    tx.note("Same driver (DRV006), two active shipments, two different facilities, two independent "
+            "bookings -- the Jaipur appointment from Level 4 is untouched, and SHP1021 was only ever "
+            "offered and booked against Gurgaon's own docks and slots. Nothing in find_feasible_slots "
+            "or hold_slot is hard-coded to one facility; every query is parameterised by the "
+            "shipment's own destination_facility_id.")
+
     conn.close()
     tx.save(TRANSCRIPT_PATH)
     print(f"\nTranscript saved to {TRANSCRIPT_PATH}")
