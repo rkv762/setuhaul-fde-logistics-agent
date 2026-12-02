@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SetuHaul Live Logs</title>
+<meta name="description" content="Live CloudWatch logs for one SetuHaul driver thread -- every API call, auth check, NLU decision, LLM call, and tool call, as it happens.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="shared.css">
+<style>
+body{overflow:hidden}
+#app{display:flex; flex-direction:column; height:100%; max-width:1040px; margin:0 auto; padding-block:16px; gap:14px}
+.top{
+  background:var(--panel); border:1px solid var(--line); border-radius:14px;
+  padding:14px 18px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+}
+.top h1{font-family:var(--font-display); font-size:18px; margin:0 0 2px}
+.top p{margin:0; font-size:12px; color:var(--muted)}
+.top a{font-size:12px; color:var(--accent); text-decoration:none}
+.controls{
+  background:var(--panel); border:1px solid var(--line); border-radius:14px;
+  padding:12px 16px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+}
+.controls select{
+  border:1px solid var(--line); border-radius:9px; padding:7px 10px; font:inherit;
+  font-size:13px; background:var(--bg); color:var(--ink);
+}
+.status{font-size:12px; color:var(--muted); margin-left:auto; display:flex; align-items:center; gap:6px}
+.dot{width:8px; height:8px; border-radius:99px; background:var(--line); display:inline-block}
+.dot.live{background:var(--ok); box-shadow:0 0 0 0 var(--ok); animation:pulse 1.4s infinite}
+@keyframes pulse{
+  0%{box-shadow:0 0 0 0 rgba(63,122,79,.5)}
+  70%{box-shadow:0 0 0 7px rgba(63,122,79,0)}
+  100%{box-shadow:0 0 0 0 rgba(63,122,79,0)}
+}
+.term{
+  flex:1; min-height:0; background:#15130f; border:1px solid var(--line); border-radius:14px;
+  overflow-y:auto; padding:12px 14px; font-family:'JetBrains Mono',ui-monospace,monospace;
+  font-size:12px; line-height:1.65;
+}
+.line{white-space:pre-wrap; word-break:break-word; display:flex; gap:8px; padding:2px 0}
+.line .t{color:#746b5f; flex:0 0 auto}
+.line .grp{flex:0 0 auto; color:#6b625a}
+.line .tag{
+  flex:0 0 auto; font-weight:600; padding:0 6px; border-radius:5px; font-size:11px;
+  text-transform:uppercase; letter-spacing:.02em;
+}
+.line .rest{color:#e9e2d4; flex:1; min-width:0}
+.line.ev-api_request .tag, .line.ev-api_response .tag{background:#2a3a4a; color:#9fc3e8}
+.line.ev-auth_gate .tag, .line.ev-auth_login .tag{background:#3a2a4a; color:#cba3e8}
+.line.ev-nlu_parse .tag{background:#2a4a3f; color:#8fe0bd}
+.line.ev-llm_call_start .tag, .line.ev-llm_call_result .tag{background:#4a3a1a; color:#e5b85c}
+.line.ev-tool_call .tag{background:#1f4a2a; color:#8fdb9a}
+.line.ev-chat_message .tag{background:#33302a; color:#e9e2d4}
+.line.ev-_fetch_error .tag{background:#4a1f1f; color:#e88f8f}
+.empty-note{color:#746b5f; font-style:italic; padding:4px 0}
+.foot-hint{font-size:11.5px; color:var(--muted); padding:0 2px}
+code{background:var(--chip); padding:1px 5px; border-radius:5px; font-size:11.5px}
+</style>
+</head>
+<body>
+
+<div id="app">
+  <div class="top">
+    <div>
+      <h1>SetuHaul &mdash; Live logs</h1>
+      <p>Watches the same CloudWatch log groups the deployed backend writes to &mdash; the public API hop and the AgentCore runtime (NLU, LLM fallback, tool calls, auth).</p>
+    </div>
+    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+      <a href="driver.html">Driver console &rarr;</a>
+      <a href="coordinator.html">Coordinator &rarr;</a>
+      <a href="api.html">API</a>
+      <a href="index.html">&larr; overview</a>
+    </div>
+  </div>
+
+  <div class="controls">
+    <label for="threadSelect" style="font-size:12.5px; color:var(--muted)">Thread</label>
+    <select id="threadSelect"><option value="">Loading threads&hellip;</option></select>
+    <button class="btn primary" id="recordBtn">&#9679; Start recording</button>
+    <button class="btn" id="clearBtn">Clear</button>
+    <div class="status">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">Not recording</span>
+    </div>
+  </div>
+
+  <div class="term" id="term">
+    <div class="empty-note">Pick a thread above, then click &ldquo;Start recording&rdquo;. Have that driver's
+      conversation happen in the driver console (in another tab) while this is running &mdash; new log lines
+      appear here within a couple of seconds, the same ones you'd see in CloudWatch Logs Insights.</div>
+  </div>
+  <div class="foot-hint">
+    Polls every 2s for new lines tagged with this thread's <code>thread_id</code> (both log groups, merged and
+    sorted by time). Nothing here is cached or shared with other viewers &mdash; it's a direct, read-only read of
+    CloudWatch through the same public API, gated by the same demo key.
+  </div>
+</div>
+
+<script src="shared.js"></script>
+<script>
+(function(){
+  var api = window.SetuHaul;
+  var POLL_MS = 2000;
+  var recording = false;
+  var pollTimer = null;
+  var sinceMs = 0;
+  var lineCount = 0;
+  var seenEventIds = {};
+
+  var term = document.getElementById("term");
+  var threadSelect = document.getElementById("threadSelect");
+  var recordBtn = document.getElementById("recordBtn");
+  var clearBtn = document.getElementById("clearBtn");
+  var statusDot = document.getElementById("statusDot");
+  var statusText = document.getElementById("statusText");
+
+  function clearTerm(){
+    term.innerHTML = "";
+    lineCount = 0;
+    seenEventIds = {};
+  }
+
+  function fieldSummary(entry){
+    var skip = { ts:1, event:1, ts_ms:1, log_group:1, event_id:1, thread_id:1, sender_type:1, boundary:1 };
+    var parts = [];
+    if (entry.sender_type) parts.push(entry.sender_type);
+    Object.keys(entry).forEach(function(k){
+      if (skip[k]) return;
+      var v = entry[k];
+      if (v === null || v === undefined || v === false) return;
+      if (typeof v === "object") v = JSON.stringify(v);
+      if (typeof v === "string" && v.length > 160) v = v.slice(0, 160) + "…";
+      parts.push(k + "=" + v);
+    });
+    return parts.join("  ");
+  }
+
+  function appendLine(entry){
+    var id = entry.event_id || (entry.ts_ms + ":" + entry.event + ":" + Math.random());
+    if (seenEventIds[id]) return;
+    seenEventIds[id] = true;
+
+    if (lineCount === 0) term.innerHTML = "";
+    var row = document.createElement("div");
+    row.className = "line ev-" + (entry.event || "unknown");
+
+    var d = entry.ts_ms ? new Date(entry.ts_ms) : null;
+    var tEl = document.createElement("span");
+    tEl.className = "t";
+    tEl.textContent = d ? d.toTimeString().slice(0,8) + "." + String(d.getMilliseconds()).padStart(3,"0") : "--:--:--";
+
+    var gEl = document.createElement("span");
+    gEl.className = "grp";
+    gEl.textContent = "[" + (entry.log_group || "?") + "]";
+
+    var tagEl = document.createElement("span");
+    tagEl.className = "tag";
+    tagEl.textContent = entry.event || "log";
+
+    var restEl = document.createElement("span");
+    restEl.className = "rest";
+    restEl.textContent = fieldSummary(entry);
+
+    row.appendChild(tEl); row.appendChild(gEl); row.appendChild(tagEl); row.appendChild(restEl);
+    term.appendChild(row);
+    lineCount++;
+
+    var nearBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 80;
+    if (nearBottom) term.scrollTop = term.scrollHeight;
+  }
+
+  async function poll(){
+    var threadId = threadSelect.value;
+    if (!threadId) return;
+    try{
+      var data = await api.callApi({ action: "get_logs", thread_id: threadId, since_ms: sinceMs }, { noSession: true });
+      (data.logs || []).forEach(appendLine);
+      if (data.latest_ms) sinceMs = data.latest_ms + 1;
+      statusText.textContent = "Recording " + threadId + " — " + lineCount + " lines";
+    }catch(e){
+      statusText.textContent = "Poll failed: " + e.message;
+    }
+  }
+
+  function startRecording(){
+    if (!threadSelect.value){ alert("Pick a thread first."); return; }
+    recording = true;
+    sinceMs = Date.now() - 2*60*1000; // small lookback so very recent activity before clicking Start still shows
+    clearTerm();
+    recordBtn.textContent = "■ Stop recording";
+    recordBtn.classList.add("warn");
+    statusDot.classList.add("live");
+    statusText.textContent = "Recording " + threadSelect.value;
+    poll();
+    pollTimer = setInterval(poll, POLL_MS);
+  }
+
+  function stopRecording(){
+    recording = false;
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+    recordBtn.textContent = "● Start recording";
+    recordBtn.classList.remove("warn");
+    statusDot.classList.remove("live");
+    statusText.textContent = "Stopped — " + lineCount + " lines";
+  }
+
+  recordBtn.addEventListener("click", function(){
+    if (recording) stopRecording(); else startRecording();
+  });
+  clearBtn.addEventListener("click", clearTerm);
+  threadSelect.addEventListener("change", function(){
+    if (recording) startRecording(); // restart the stream scoped to the newly picked thread
+  });
+
+  async function init(){
+    try{
+      var data = await api.callApi({ action: "help" });
+      var threads = data.threads || [];
+      threadSelect.innerHTML = "";
+      if (!threads.length){
+        threadSelect.innerHTML = "<option value=''>No threads found</option>";
+        return;
+      }
+      threads.forEach(function(t){
+        var opt = document.createElement("option");
+        opt.value = t.thread_id;
+        opt.textContent = t.thread_id + " · " + t.driver_id + (t.customer_name ? " · " + t.customer_name : "");
+        threadSelect.appendChild(opt);
+      });
+    }catch(e){
+      threadSelect.innerHTML = "<option value=''>Couldn't load threads</option>";
+    }
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

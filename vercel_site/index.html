@@ -70,6 +70,18 @@ body{display:flex; min-height:100%}
       </ul>
       <span class="go">Open coordinator console &rarr;</span>
     </a>
+
+    <a class="console-card" href="logs.html">
+      <span class="icon">&#128200;</span>
+      <h2>Live logs</h2>
+      <p>The same CloudWatch logs the deployed backend writes to, for one thread, as it happens.</p>
+      <ul>
+        <li>Every API request/response at the public endpoint</li>
+        <li>Rule-based NLU vs. the LLM fallback, and every tool call</li>
+        <li>Auth checks &mdash; never the PIN or API key value itself</li>
+      </ul>
+      <span class="go">Open live logs &rarr;</span>
+    </a>
   </div>
 
   <div class="note">

@@ -11,7 +11,7 @@
 // the same backend session on the same origin.
 window.SetuHaul = (function () {
   var ENDPOINT = "https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2.on.aws/";
-  var API_KEY = "REPLACE_WITH_YOUR_OWN_API_KEY";
+  var API_KEY = "9VXnsgoNq4L0ZV6rB0Lb9DXWzlyk_8Nt";
   var STORAGE_KEY = "setuhaul_demo_state";
 
   function readStore() {
@@ -31,9 +31,17 @@ window.SetuHaul = (function () {
 
   var sessionId = readStore().sessionId || null;
 
-  async function callApi(body) {
+  async function callApi(body, opts) {
+    opts = opts || {};
     var payload = Object.assign({}, body);
-    if (sessionId) payload.session_id = sessionId;
+    // noSession: the Live Logs panel scopes every call to one thread_id and
+    // must NOT also attach this browser's shared session_id -- one AgentCore
+    // session can span several different threads/drivers over its lifetime
+    // (whichever page loaded first in this browser set it, and every page
+    // after reuses it), so the backend's "thread_id OR session_id" filter
+    // would otherwise pull in every OTHER thread ever touched in this
+    // session too, not just the one thread being watched.
+    if (sessionId && !opts.noSession) payload.session_id = sessionId;
     var res = await fetch(ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Api-Key": API_KEY },
