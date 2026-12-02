@@ -21,6 +21,7 @@ conversation so it lands on the same per-session database in AgentCore.
 
 import json
 import os
+import time
 import uuid
 
 import boto3
@@ -30,6 +31,17 @@ DEMO_API_KEY = os.environ["DEMO_API_KEY"]
 REGION = os.environ.get("AWS_REGION", "ap-southeast-2")
 
 _client = boto3.client("bedrock-agentcore", region_name=REGION)
+
+
+def _log(kind: str, **fields) -> None:
+    """One structured JSON line per event, straight to stdout -- Lambda
+    captures stdout to this function's own CloudWatch log group with no
+    extra setup. Mirrors the "event" tagging convention of
+    src/setuhaul/applog.py (the AgentCore side) so both log groups can be
+    filtered the same way, but kept self-contained here since this Lambda
+    is deployed as its own package, separate from that one. Never pass the
+    X-Api-Key value or a PIN into this."""
+    print(json.dumps({"event": kind, **fields}, ensure_ascii=False, default=str))
 
 
 def _response(status: int, body: dict) -> dict:
@@ -48,6 +60,7 @@ def _response(status: int, body: dict) -> dict:
 
 
 def handler(event, context):
+    started = time.monotonic()
     method = (event.get("requestContext", {}).get("http", {}) or {}).get("method", "POST")
     if method == "OPTIONS":
         # The Function URL's own CORS config answers preflight requests
@@ -56,13 +69,19 @@ def handler(event, context):
         return _response(200, {})
 
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
-    if headers.get("x-api-key") != DEMO_API_KEY:
+    key_ok = headers.get("x-api-key") == DEMO_API_KEY
+    _log("auth_gate", boundary="front_door", method=method, api_key_present="x-api-key" in headers,
+         api_key_valid=key_ok)
+    if not key_ok:
         return _response(401, {"error": "missing or invalid X-Api-Key header"})
 
     try:
         body = json.loads(event.get("body") or "{}")
     except json.JSONDecodeError:
         return _response(400, {"error": "body must be JSON"})
+
+    _log("api_request", boundary="front_door", method=method,
+         **{k: v for k, v in body.items() if k not in ("pin",)})
 
     requested_session_id = body.pop("session_id", None)
     session_id_replaced = False
@@ -84,6 +103,8 @@ def handler(event, context):
         )
         result = json.loads(agent_response["response"].read())
     except Exception as exc:  # noqa: BLE001 -- surfaced to the caller as a clean JSON error
+        _log("api_response", boundary="front_door", session_id=session_id, status=502,
+             elapsed_ms=round((time.monotonic() - started) * 1000), error=f"{type(exc).__name__}: {exc}")
         return _response(502, {"error": f"agent runtime call failed: {exc}"})
 
     result["session_id"] = session_id
@@ -93,4 +114,6 @@ def handler(event, context):
             "(must be 33-128 characters), so a new session was started instead. Use the session_id in "
             "this response on your next call."
         )
+    _log("api_response", boundary="front_door", status=200,
+         elapsed_ms=round((time.monotonic() - started) * 1000), **result)
     return _response(200, result)

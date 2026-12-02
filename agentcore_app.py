@@ -55,6 +55,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR / "src"))
 
+from setuhaul import applog                # noqa: E402
 from setuhaul import db as db_mod          # noqa: E402
 from setuhaul import tools                 # noqa: E402
 from setuhaul.clock import SimClock        # noqa: E402
@@ -99,6 +100,26 @@ def _list_threads(conn) -> list[dict]:
 
 @app.entrypoint
 def invoke(payload: dict, context) -> dict:
+    """Thin logging wrapper around _invoke_inner: every call that reaches
+    this runtime is logged going in (with the pin redacted -- see "login"
+    below) and the result is logged going out, as one matching pair of
+    structured CloudWatch log lines. This is in addition to, not instead
+    of, the framework's own "Invocation completed" line."""
+    session_id = getattr(context, "session_id", None) or "default"
+    request_for_log = {k: v for k, v in payload.items() if k not in ("pin", "session_id")}
+    applog.event("api_request", session_id=session_id, **request_for_log)
+    try:
+        result = _invoke_inner(payload, context)
+    except Exception as exc:  # noqa: BLE001 -- log it either way, then let it propagate
+        applog.event("api_response", session_id=session_id, error=f"{type(exc).__name__}: {exc}")
+        raise
+    response_for_log = result if isinstance(result, dict) else {"result": result}
+    response_for_log.setdefault("session_id", session_id)
+    applog.event("api_response", **response_for_log)
+    return result
+
+
+def _invoke_inner(payload: dict, context) -> dict:
     session_id = getattr(context, "session_id", None) or "default"
     reset = bool(payload.get("reset"))
     session = _get_session(session_id, reset)
@@ -216,7 +237,9 @@ def _require_driver_auth(conn, session: dict, thread_id: str) -> Optional[dict]:
     is allowed through rather than locking the driver out of their own
     first message."""
     driver_id = tools.get_thread_driver_id(conn, thread_id)
-    if driver_id and driver_id not in session["authenticated_drivers"]:
+    blocked = bool(driver_id) and driver_id not in session["authenticated_drivers"]
+    applog.event("auth_gate", thread_id=thread_id, driver_id=driver_id, blocked=blocked)
+    if blocked:
         return {"error": f"Driver {driver_id} must log in first: "
                           '{"action": "login", "driver_id": "...", "pin": "..."}'}
     return None

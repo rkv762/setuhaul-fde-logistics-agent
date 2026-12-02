@@ -25,6 +25,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 
+from . import applog
 from .clock import SimClock
 from .db import audit
 
@@ -96,6 +97,10 @@ def record_eta_update(
     reported_by_driver_id: Optional[str], note: str,
 ) -> str:
     eta_id = new_id("ETA")
+    applog.event("tool_call", action="RECORD_ETA_UPDATE", shipment_id=shipment_id,
+                 declared_eta_ts=declared_eta_ts, source_type=source_type,
+                 confidence_code=confidence_code, delay_reason_code=delay_reason_code,
+                 reported_by_driver_id=reported_by_driver_id)
     conn.execute("BEGIN IMMEDIATE;")
     try:
         conn.execute(
@@ -206,6 +211,8 @@ def find_feasible_slots(
     latest_acceptable_ts: Optional[str] = None, max_results: int = 3,
 ) -> list[SlotOption]:
     """Read-only. Showing an option here reserves nothing (see decision #6)."""
+    applog.event("tool_call", action="FIND_FEASIBLE_SLOTS", shipment_id=shipment_id,
+                 after_ts=after_ts, latest_acceptable_ts=latest_acceptable_ts)
     expire_stale_holds(conn, clock)
 
     shipment = conn.execute(
@@ -272,6 +279,9 @@ def find_feasible_slots(
         ))
         if len(options) >= max_results:
             break
+    applog.event("tool_call", action="FIND_FEASIBLE_SLOTS_RESULT", shipment_id=shipment_id,
+                 result_count=len(options),
+                 slot_ids=[o.slot_id for o in options])
     return options
 
 
@@ -608,12 +618,17 @@ def set_driver_pin(conn: sqlite3.Connection, clock: SimClock, *, driver_id: str,
 
 
 def authenticate_driver(conn: sqlite3.Connection, *, driver_id: str, pin: str) -> bool:
+    # Never log the PIN or its hash -- only the outcome and who attempted it.
     row = conn.execute(
         "SELECT pin_hash FROM driver_auth WHERE driver_id = ?", (driver_id,)
     ).fetchone()
     if row is None:
+        applog.event("auth_login", driver_id=driver_id, authenticated=False, reason="unknown_driver_id")
         return False
-    return row["pin_hash"] == _hash_pin(pin)
+    ok = row["pin_hash"] == _hash_pin(pin)
+    applog.event("auth_login", driver_id=driver_id, authenticated=ok,
+                 reason=None if ok else "wrong_pin")
+    return ok
 
 
 def get_thread_driver_id(conn: sqlite3.Connection, thread_id: str) -> Optional[str]:

@@ -31,7 +31,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Optional
 
-from . import llm_fallback, tools
+from . import applog, llm_fallback, tools
 from .clock import SimClock
 from .nlu import ParsedMessage, parse_driver_message
 
@@ -79,6 +79,8 @@ class Conversation:
             (tools.new_id("MSG"), thread_id, sender_type, text, self.clock.now_ts(),
              int(is_duplicate), int(requires_review)),
         )
+        applog.event("chat_message", thread_id=thread_id, sender_type=sender_type, text=text,
+                     is_duplicate=is_duplicate, requires_review=requires_review, sim_ts=self.clock.now_ts())
 
     def _is_duplicate(self, thread_id: str, text: str) -> bool:
         """A retry, not a stale coincidence: same text, same thread, within
@@ -134,6 +136,9 @@ class Conversation:
             return reply
 
         parsed = parse_driver_message(text, current_hour=self.clock.now().hour)
+        parsed_fields = {k: v for k, v in vars(parsed).items() if k != "raw_text" and v not in (None, False)}
+        applog.event("nlu_parse", thread_id=thread_id, text=text, source="rule_based",
+                     matched=bool(parsed_fields), fields=parsed_fields)
 
         if state.shipment_id is None:
             reply = self._resolve_shipment(state, parsed)
@@ -194,7 +199,7 @@ class Conversation:
         # the driver to repeat themselves, try the one-call LLM fallback
         # (see llm_fallback.py) -- but only once; if it also comes back
         # empty, or fails, fall through to the same plain question as before.
-        enriched = self._try_llm_fallback(parsed, text)
+        enriched = self._try_llm_fallback(parsed, text, thread_id)
         if enriched is not None:
             if enriched.is_status_check and not enriched.reports_delay:
                 return self._handle_status_check(state)
@@ -239,9 +244,14 @@ class Conversation:
             return snap["shipment"]["vehicle_id"]
         return state.driver_id
 
-    def _try_llm_fallback(self, parsed: ParsedMessage, text: str) -> Optional[ParsedMessage]:
+    def _try_llm_fallback(self, parsed: ParsedMessage, text: str, thread_id: str) -> Optional[ParsedMessage]:
+        # Reached only when the rule-based parser (nlu.py, logged above as
+        # "nlu_parse") found no usable signal at all -- see llm_fallback.py
+        # for the actual model call this makes.
+        applog.event("nlu_parse", thread_id=thread_id, text=text, source="llm_fallback_invoked")
         data = llm_fallback.try_llm_fallback(text, current_hour=self.clock.now().hour)
         if not data:
+            applog.event("nlu_parse", thread_id=thread_id, source="llm_fallback", matched=False)
             return None
         merged = ParsedMessage(raw_text=parsed.raw_text)
         for field_name in merged.__dataclass_fields__:
@@ -250,7 +260,12 @@ class Conversation:
         if not any([merged.reports_delay, merged.wants_options_only, merged.wants_confirmation,
                     merged.wants_decline, merged.is_status_check, merged.is_arrival_announcement,
                     merged.selection_time_hhmm]):
+            applog.event("nlu_parse", thread_id=thread_id, source="llm_fallback", matched=False,
+                         note="model also found nothing usable")
             return None  # the model also found nothing usable -- don't pretend otherwise
+        merged_fields = {k: v for k, v in vars(merged).items() if k != "raw_text" and v not in (None, False)}
+        applog.event("nlu_parse", thread_id=thread_id, source="llm_fallback", matched=True,
+                     fields=merged_fields)
         return merged
 
     # -- sub-flows ------------------------------------------------------

@@ -37,8 +37,11 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.request
 from typing import Optional
+
+from . import applog
 
 _OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 _DEFAULT_MODEL = "anthropic/claude-haiku-4.5"
@@ -72,9 +75,17 @@ def try_llm_fallback(text: str, current_hour: Optional[int]) -> Optional[dict]:
     could not be reached or did not return something usable."""
     api_key = os.environ.get("OPENROUTER_API_KEY")
     if not api_key:
+        applog.event("llm_call_start", model=None, key_present=False, text=text)
+        applog.event("llm_call_result", ok=False, error="OPENROUTER_API_KEY is not set")
         return {"_error": "OPENROUTER_API_KEY is not set in this process's environment."}
     model = os.environ.get("OPENROUTER_MODEL", _DEFAULT_MODEL)
     user_text = text if current_hour is None else f"[current simulated hour: {current_hour}] {text}"
+    # This is the one HTTP call this project ever makes to a language model --
+    # logged going out (never the key itself) and coming back, so a live
+    # CloudWatch viewer can see exactly when and why the model was invoked.
+    applog.event("llm_call_start", model=model, key_present=True, request_text=user_text,
+                 url=_OPENROUTER_URL)
+    _call_started = time.monotonic()
 
     body = json.dumps({
         "model": model,
@@ -106,8 +117,12 @@ def try_llm_fallback(text: str, current_hour: Optional[int]) -> Optional[dict]:
         if raw.startswith("```"):
             raw = raw.strip("`").split("\n", 1)[-1]
         data = json.loads(raw)
+        elapsed_ms = round((time.monotonic() - _call_started) * 1000)
         if not isinstance(data, dict):
+            applog.event("llm_call_result", ok=False, error="response was not a JSON object",
+                         elapsed_ms=elapsed_ms, raw_response=raw)
             return None
+        applog.event("llm_call_result", ok=True, elapsed_ms=elapsed_ms, response=data)
         return data
     except Exception as exc:  # noqa: BLE001 -- any failure here means "no fallback", never a crash
         # Returned, not raised: a failed fallback must never break the
@@ -115,4 +130,7 @@ def try_llm_fallback(text: str, current_hour: Optional[int]) -> Optional[dict]:
         # usable fields" (the _error key isn't one of ParsedMessage's), so
         # this is safe in production; it also makes the failure reason
         # inspectable via the "debug_llm_fallback" action in agentcore_app.py.
+        elapsed_ms = round((time.monotonic() - _call_started) * 1000)
+        applog.event("llm_call_result", ok=False, elapsed_ms=elapsed_ms,
+                     error=f"{type(exc).__name__}: {exc}")
         return {"_error": f"{type(exc).__name__}: {exc}"}

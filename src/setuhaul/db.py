@@ -24,6 +24,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from . import applog
+
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "setuhaul_freight_operations.db"
 
 
@@ -118,3 +120,10 @@ def audit(conn: sqlite3.Connection, ts: str, action: str, detail: str,
         "VALUES (?, ?, ?, ?, ?)",
         (ts, thread_id, shipment_id, action, detail),
     )
+    # Every call site of audit() (hold/confirm/release/escalate/approve/
+    # reject) is a state-changing business decision -- the "tool calling"
+    # the DB-only agent_audit_log table can't show anyone watching live.
+    # Piggybacking here means every existing and future audit() call gets
+    # CloudWatch visibility for free, with no new call sites to remember.
+    applog.event("tool_call", action=action, detail=detail, thread_id=thread_id,
+                 shipment_id=shipment_id, sim_ts=ts)
