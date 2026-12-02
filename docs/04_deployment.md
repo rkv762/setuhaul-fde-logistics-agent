@@ -166,6 +166,56 @@ the full tradeoff as presented before building.
 | IAM role                  | `setuhaul-fde-front-door-role`                                               | Lambda's execution role (`bedrock-agentcore:InvokeAgentRuntime` + basic logging only) |
 | Lambda Function URL       | `https://trp3zlehzf5whxowhgpysiiuwi0ndgfi.lambda-url.ap-southeast-2.on.aws/` | The public endpoint                                                                     |
 
+## Live logs / observability
+
+Every layer of this project writes one structured JSON line per event
+(see `src/setuhaul/applog.py`), so a live conversation can be watched end
+to end in CloudWatch: the public API request and response bodies, which
+decision path answered it (rule-based NLU vs. the LLM fallback), every
+state-changing tool call (hold/confirm/release/escalate/approve/reject),
+and every authentication event. No PIN, demo API key, or OpenRouter key
+value is ever written to a log -- only presence/validity booleans.
+
+**Tail the public front door** (the Lambda that the chat UI talks to):
+
+```bash
+aws logs tail /aws/lambda/setuhaul-fde-front-door --since 10m --follow
+```
+
+**Tail the AgentCore runtime** (NLU parsing, LLM fallback calls, tool
+calls, auth, the full driver conversation):
+
+```bash
+aws logs tail /aws/bedrock-agentcore/runtimes/setuhaul_fde_agent-k2vm3qAVcW-DEFAULT \
+  --log-stream-name-prefix "2026/12/02/[runtime-logs" --since 10m --follow
+```
+
+(Drop `--log-stream-name-prefix` to see every session's streams, or
+replace the date with today's to match AgentCore's daily stream prefix.)
+
+**Filter by event type in CloudWatch Logs Insights** (Console -> CloudWatch
+-> Logs Insights, pick the log group above):
+
+```
+fields @timestamp, event, action, thread_id, driver_id
+| filter event in ["api_request", "api_response", "auth_login", "auth_gate",
+                    "nlu_parse", "llm_call_start", "llm_call_result",
+                    "chat_message", "tool_call"]
+| sort @timestamp desc
+```
+
+Event reference:
+
+| `event`                          | Where it fires                                   | What it shows                                                        |
+| --------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------- |
+| `api_request` / `api_response`    | Lambda front door + AgentCore `invoke()`          | The full request/response body at each public boundary                |
+| `auth_gate`                       | Lambda (API-key check) + AgentCore (per-thread)   | Whether the caller/driver was allowed through, never the key/PIN value |
+| `auth_login`                      | `tools.authenticate_driver`                       | Which driver logged in and whether the PIN matched, never the PIN      |
+| `nlu_parse`                       | `conversation.py`                                 | Whether the rule-based parser or the LLM fallback answered, and what fields it extracted |
+| `llm_call_start` / `llm_call_result` | `llm_fallback.try_llm_fallback`                | The one HTTP call this project makes to a language model, before and after |
+| `chat_message`                    | `conversation._log_message`                      | Every driver/agent chat turn                                           |
+| `tool_call`                       | `db.audit` + `tools.record_eta_update` / `find_feasible_slots` | Every booking decision and every feasibility search          |
+
 ## Optional LLM fallback (live)
 
 `src/setuhaul/llm_fallback.py` is the only file in this project that calls
